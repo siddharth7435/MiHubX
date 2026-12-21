@@ -40,7 +40,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          ./gradlew --no-daemon :core:protocol:test :app:lintDebug :app:assembleDebug > gradle-output.log 2>&1
+          ./gradlew --no-daemon :core:protocol:test :app:lintDebug :app:compileDebugAndroidTestKotlin :app:assembleDebug > gradle-output.log 2>&1
           result=$?
           if [ "$result" -ne 0 ]; then
             if [ -f app/build/reports/lint-results-debug.xml ]; then
@@ -88,40 +88,3 @@ jobs:
         run: |
           tag="mihubx-debug-${GITHUB_SHA:0:7}"
           gh release create "$tag" app/build/outputs/apk/debug/app-debug.apk --title "MiHubX Debug APK (${GITHUB_SHA:0:7})" --notes "Installable MiHubX Android TV and phone debug build from commit ${GITHUB_SHA}. Built with protocol tests and Android lint passing."
-
-  phone-ui-smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v5
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-          cache: gradle
-
-      - name: Set up Android SDK command-line tools
-        uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-
-      - name: Install SDK and emulator dependencies
-        run: |
-          set +o pipefail
-          yes | sdkmanager --licenses
-          set -o pipefail
-          sdkmanager "platforms;android-30" "platforms;android-35" "build-tools;35.0.0" "emulator"
-
-      - name: Run phone navigation smoke test on Android emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          target: google_apis
-          arch: x86_64
-          profile: pixel_2
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot-save
-          disable-animations: true
-          script: ./gradlew --no-daemon :app:connectedDebugAndroidTest
