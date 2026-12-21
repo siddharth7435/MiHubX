@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-debug-apk:
@@ -80,3 +80,11 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish APK download
+        if: github.ref == 'refs/heads/arena/1c8cf8dd-mihubx'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="mihubx-debug-${GITHUB_SHA:0:7}"
+          gh release create "$tag" app/build/outputs/apk/debug/app-debug.apk --title "MiHubX Debug APK (${GITHUB_SHA:0:7})" --notes "Installable MiHubX Android TV debug build from commit ${GITHUB_SHA}. Built with protocol tests and Android lint passing."
