@@ -306,7 +306,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadStreams(detail.item, detail.details, detail.selectedSeason, episode)
     }
 
-    private fun loadStreams(item: MediaRef, details: TmdbDetails?, season: Int, episode: Int) {
+    private fun loadStreams(item: MediaRef, details: TmdbDetails?, season: Int, episode: Int, autoPlay: Boolean = false) {
         _state.update { it.copy(details = it.details?.copy(loading = true, error = null, streams = emptyList())) }
         viewModelScope.launch {
             val providers = graph.database.addons().enabled()
@@ -327,15 +327,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val unique = streamResults.distinctBy { it.playableUrl ?: "${it.providerKey}:${it.stream.infoHash}" }
             _state.update { state -> state.copy(details = state.details?.copy(streams = unique, loading = false, error = if (unique.isEmpty()) "No compatible direct streams returned. Torrent-only results are not playable in this MVP." else null)) }
+            if (autoPlay) {
+                val nextChoice = unique.firstOrNull { it.playableUrl != null }
+                if (nextChoice != null) play(nextChoice)
+                else _state.update { it.copy(toast = "No direct HTTPS stream was returned for the next episode.") }
+            }
         }
     }
 
     fun play(choice: StreamChoice) {
         val url = choice.playableUrl ?: run { _state.update { it.copy(toast = "This add-on returned a non-HTTP/torrent source not supported by the MVP.") }; return }
-        _state.update { it.copy(playerUrl = url, playerTitle = choice.label, playerSubtitles = choice.stream.subtitles, toast = null) }
+        _state.update { it.copy(toast = "Checking installed subtitle providers…") }
         viewModelScope.launch {
             val providers = graph.database.addons().enabled()
-            val item = _state.value.details?.item ?: return@launch
             val externalSubs = supervisorScope {
                 providers.mapNotNull { entity ->
                     val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest ?: return@mapNotNull null
@@ -343,8 +347,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     async<List<AddonSubtitle>> { runCatching { graph.addonRepository.getSubtitles(entity, choice.type, choice.mediaId) }.getOrDefault(emptyList()) }
                 }.awaitAll().flatten()
             }
-            val current = _state.value.playerSubtitles
-            _state.update { it.copy(playerSubtitles = (current + externalSubs).distinctBy(AddonSubtitle::url)) }
+            _state.update {
+                it.copy(
+                    playerUrl = url,
+                    playerTitle = choice.label,
+                    playerSubtitles = (choice.stream.subtitles + externalSubs).distinctBy(AddonSubtitle::url),
+                    toast = null,
+                )
+            }
+        }
+    }
+
+    fun playNextEpisode() {
+        val current = _state.value
+        val detail = current.details ?: return
+        if (detail.item.mediaType != "tv") return
+        val nextEpisode = current.episodeRows.sortedBy { it.episodeNumber }
+            .firstOrNull { it.episodeNumber > detail.selectedEpisode }
+        if (nextEpisode != null) {
+            _state.update { it.copy(playerUrl = null, playerSubtitles = emptyList(), details = detail.copy(selectedEpisode = nextEpisode.episodeNumber, streams = emptyList(), loading = true, error = null)) }
+            loadStreams(detail.item, detail.details, detail.selectedSeason, nextEpisode.episodeNumber, autoPlay = true)
+            return
+        }
+        val nextSeason = detail.details?.seasons?.firstOrNull { it.seasonNumber > detail.selectedSeason }
+        if (nextSeason != null) {
+            _state.update { it.copy(playerUrl = null, playerSubtitles = emptyList(), details = detail.copy(selectedSeason = nextSeason.seasonNumber, selectedEpisode = 1, streams = emptyList(), loading = true, error = null), episodeRows = emptyList()) }
+            viewModelScope.launch {
+                detail.details?.let { metadata ->
+                    loadEpisodes(metadata.id, nextSeason.seasonNumber)
+                    loadStreams(detail.item, metadata, nextSeason.seasonNumber, 1, autoPlay = true)
+                }
+            }
+        } else {
+            _state.update { it.copy(toast = "No next episode is listed for this series.") }
         }
     }
 

@@ -39,7 +39,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,12 +60,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.mihubx.app.MainTab
 import com.mihubx.app.MainViewModel
@@ -78,8 +72,6 @@ import com.mihubx.app.data.StreamChoice
 import com.mihubx.app.data.providerPresets
 import com.mihubx.app.data.libraryKey
 import com.mihubx.app.data.toMediaRef
-import com.mihubx.protocol.AddonSubtitle
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import androidx.compose.ui.text.input.VisualTransformation
 
 private val Ink = Color(0xFF090B10)
@@ -137,7 +129,15 @@ fun MiHubXUi(viewModel: MainViewModel) {
             DetailsOverlay(state.details!!, state.episodeRows, state.library, viewModel, Modifier.fillMaxSize())
         }
         if (state.playerUrl != null) {
-            PlayerOverlay(state.playerUrl!!, state.playerTitle, state.playerSubtitles, viewModel::closePlayer, Modifier.fillMaxSize())
+            PlayerOverlay(
+                url = state.playerUrl!!,
+                title = state.playerTitle,
+                subtitles = state.playerSubtitles,
+                isSeries = state.details?.item?.mediaType == "tv",
+                onClose = viewModel::closePlayer,
+                onNextEpisode = viewModel::playNextEpisode,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
         state.toast?.let { message ->
             Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp).background(PanelRaised, RoundedCornerShape(18.dp)).padding(horizontal = 22.dp, vertical = 12.dp)) {
@@ -522,7 +522,9 @@ private fun DetailsOverlay(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(choice.label, color = Paper, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${choice.providerName} · ${if (available) "Direct stream" else "Unsupported torrent transport"}", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
+                            Text("${choice.providerName} · ${if (available) "Direct HTTPS source" else "Unsupported torrent transport"}", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
+                            val advertised = listOfNotNull(choice.stream.name, choice.stream.title, choice.stream.description).distinct().joinToString(" · ").take(220)
+                            if (advertised.isNotBlank()) Text("Provider-advertised (unverified): $advertised", color = Muted.copy(alpha = .78f), fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
                         }
                         ActionChip(if (available) "PLAY" else "UNSUPPORTED", enabled = available, onClick = { vm.play(choice) })
                     }
@@ -708,7 +710,7 @@ private fun InputField(
 }
 
 @Composable
-private fun ActionChip(label: String, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun ActionChip(label: String, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "button-focus")
     Box(
@@ -740,45 +742,4 @@ private fun EmptyPanel(title: String, message: String, modifier: Modifier = Modi
 
 private fun openExternal(context: android.content.Context, url: String) {
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-}
-
-@Composable
-private fun PlayerOverlay(url: String, title: String, subtitles: List<AddonSubtitle>, onClose: () -> Unit, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val player = remember(context) { ExoPlayer.Builder(context).build() }
-    val subtitleConfigs = remember(subtitles) {
-        subtitles.distinctBy { it.url }.mapNotNull { subtitle ->
-            val uri = subtitle.url.toHttpUrlOrNull() ?: return@mapNotNull null
-            if (!uri.isHttps) return@mapNotNull null
-            val mime = when (uri.encodedPath.substringAfterLast('.', "").lowercase()) {
-                "srt" -> MimeTypes.APPLICATION_SUBRIP
-                "vtt" -> MimeTypes.TEXT_VTT
-                "ass", "ssa" -> MimeTypes.TEXT_SSA
-                "ttml", "xml" -> MimeTypes.APPLICATION_TTML
-                else -> return@mapNotNull null
-            }
-            MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.url))
-                .setMimeType(mime).setLanguage(subtitle.lang).setLabel(subtitle.label ?: subtitle.lang).build()
-        }
-    }
-    DisposableEffect(player) {
-        onDispose { player.release() }
-    }
-    LaunchedEffect(player, url, subtitleConfigs) {
-        player.setMediaItem(MediaItem.Builder().setUri(url).setSubtitleConfigurations(subtitleConfigs).build())
-        player.prepare()
-        player.playWhenReady = true
-    }
-    Box(modifier.background(Color.Black)) {
-        AndroidView(
-            factory = { ctx -> PlayerView(ctx).apply { useController = true; this.player = player; setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING) } },
-            modifier = Modifier.fillMaxSize(),
-            update = { it.player = player },
-        )
-        Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))).padding(horizontal = 28.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            ActionChip("BACK", onClick = onClose)
-            Spacer(Modifier.width(14.dp))
-            Text(title, color = Paper, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
 }

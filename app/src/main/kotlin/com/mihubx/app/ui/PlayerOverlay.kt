@@ -1,0 +1,411 @@
+@file:androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+
+package com.mihubx.app.ui
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.mihubx.app.data.SubtitleDelayRenderersFactory
+import com.mihubx.protocol.AddonSubtitle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
+
+private val PlayerPanel = Color(0xF0181D26)
+private val PlayerGold = Color(0xFFC89B5D)
+
+@Composable
+fun PlayerOverlay(
+    url: String,
+    title: String,
+    subtitles: List<AddonSubtitle>,
+    isSeries: Boolean,
+    onClose: () -> Unit,
+    onNextEpisode: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val activity = remember(context) { context.findActivity() }
+    DisposableEffect(activity) {
+        val decor = activity?.window?.decorView
+        val previousFlags = decor?.systemUiVisibility
+        if (decor != null && previousFlags != null) {
+            @Suppress("DEPRECATION")
+            decor.systemUiVisibility = previousFlags or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+                android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        }
+        onDispose {
+            if (decor != null && previousFlags != null) {
+                @Suppress("DEPRECATION")
+                decor.systemUiVisibility = previousFlags
+            }
+        }
+    }
+    val prefs = remember(context) { context.getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE) }
+    val playbackKey = remember(url, title) { hashKey("$title|$url") }
+    val savedPosition = remember(playbackKey) { prefs.getLong("position_$playbackKey", 0L) }
+    val delayUs = remember(playbackKey) { AtomicLong(prefs.getLong("subtitle_delay_$playbackKey", 0L)) }
+    val preferredAudio = remember { prefs.getString("audio_language", null) }
+    val preferredText = remember { prefs.getString("subtitle_language", null) }
+    val subtitlesDisabled = remember { prefs.getBoolean("subtitle_disabled", false) }
+    val savedSpeed = remember(playbackKey) { prefs.getFloat("speed_$playbackKey", 1f) }
+    val player = remember(context, url) {
+        ExoPlayer.Builder(context)
+            .setRenderersFactory(SubtitleDelayRenderersFactory(context, delayUs))
+            .build().apply {
+                setHandleAudioBecomingNoisy(true)
+                trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
+                    preferredAudio?.let(::setPreferredAudioLanguage)
+                    preferredText?.let(::setPreferredTextLanguage)
+                    if (subtitlesDisabled) setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                }.build()
+                setPlaybackSpeed(savedSpeed)
+            }
+    }
+    val subtitleConfigs = remember(subtitles) {
+        subtitles.distinctBy { it.url }.mapNotNull { sub ->
+            val parsed = sub.url.toHttpUrlOrNull()?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() }
+                ?: return@mapNotNull null
+            val mime = when (parsed.encodedPath.substringAfterLast('.', "").lowercase()) {
+                "srt" -> androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
+                "vtt" -> androidx.media3.common.MimeTypes.TEXT_VTT
+                "ass", "ssa" -> androidx.media3.common.MimeTypes.TEXT_SSA
+                "ttml", "xml" -> androidx.media3.common.MimeTypes.APPLICATION_TTML
+                else -> return@mapNotNull null
+            }
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url)).setMimeType(mime)
+                .setLanguage(sub.lang).setLabel(sub.label ?: sub.lang).build()
+        }
+    }
+
+    var tracks by remember(player) { mutableStateOf(player.currentTracks) }
+    var playerState by remember(player) { mutableStateOf(player.playbackState) }
+    var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
+    var position by remember(player) { mutableStateOf(0L) }
+    var duration by remember(player) { mutableStateOf(0L) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var panel by remember { mutableStateOf<String?>(null) }
+    var controls by remember { mutableStateOf(true) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var scrubMs by remember { mutableStateOf(0L) }
+    var speed by remember(player) { mutableStateOf(savedSpeed) }
+    var aspect by remember(playbackKey) { mutableStateOf(prefs.getInt("aspect_$playbackKey", 0).coerceIn(0, 2)) }
+    val aspects = listOf(AspectRatioFrameLayout.RESIZE_MODE_FIT to "FIT", AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "ZOOM", AspectRatioFrameLayout.RESIZE_MODE_FILL to "STRETCH")
+    val focusRequester = remember { FocusRequester() }
+    val compact = LocalConfiguration.current.screenWidthDp < 600
+
+    DisposableEffect(player, playbackKey) {
+        var resumeApplied = savedPosition <= 10_000L
+        val listener = object : Player.Listener {
+            override fun onTracksChanged(tracksNow: Tracks) { tracks = tracksNow }
+            override fun onPlaybackStateChanged(state: Int) {
+                playerState = state
+                if (state == Player.STATE_READY && !resumeApplied) {
+                    if (player.duration > savedPosition + 10_000L) player.seekTo(savedPosition)
+                    else prefs.edit().remove("position_$playbackKey").apply()
+                    resumeApplied = true
+                }
+                if (state == Player.STATE_ENDED) prefs.edit().remove("position_$playbackKey").apply()
+            }
+            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            override fun onPlayerError(exception: PlaybackException) { error = "${exception.errorCodeName}: ${exception.message ?: "Playback failed"}" }
+        }
+        player.addListener(listener)
+        onDispose {
+            val pos = player.currentPosition
+            val total = player.duration
+            if (total > 0 && pos > 10_000L && pos < total - 10_000L) prefs.edit().putLong("position_$playbackKey", pos).apply()
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    DisposableEffect(lifecycleOwner, player) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) player.pause()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(player, url, subtitleConfigs) {
+        val item = MediaItem.Builder().setUri(url).setSubtitleConfigurations(subtitleConfigs)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build()
+        player.setMediaItem(item)
+        player.prepare()
+        player.playWhenReady = true
+    }
+    LaunchedEffect(player, playbackKey) {
+        while (isActive) {
+            position = player.currentPosition.coerceAtLeast(0L)
+            duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
+            playerState = player.playbackState
+            isPlaying = player.isPlaying
+            if (duration > 0 && position > 10_000L && position < duration - 10_000L) prefs.edit().putLong("position_$playbackKey", position).apply()
+            delay(500)
+        }
+    }
+    LaunchedEffect(player) { runCatching { focusRequester.requestFocus() } }
+    LaunchedEffect(controls, isPlaying, panel) {
+        if (controls && isPlaying && panel == null) { delay(6_000); controls = false }
+    }
+
+    Box(
+        modifier.fillMaxSize().background(Color.Black).focusRequester(focusRequester).focusable()
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (event.key) {
+                    Key.DirectionCenter, Key.Enter, Key.Spacebar -> { if (!controls) controls = true else if (player.isPlaying) player.pause() else player.play(); true }
+                    Key.DirectionLeft -> if (!controls) { controls = true; player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)); true } else false
+                    Key.DirectionRight -> if (!controls) { controls = true; player.seekTo(player.currentPosition + 30_000L); true } else false
+                    Key.DirectionUp, Key.DirectionDown -> { controls = true; true }
+                    else -> false
+                }
+            },
+    ) {
+        val exoPlayer = player
+        AndroidView(
+            factory = { ctx -> PlayerView(ctx).apply { useController = false; player = exoPlayer } },
+            modifier = Modifier.fillMaxSize().clickable { controls = true },
+            update = { it.player = exoPlayer; it.resizeMode = aspects[aspect].first },
+        )
+        if (playerState == Player.STATE_BUFFERING) CircularProgressIndicator(Modifier.align(Alignment.Center).size(44.dp), color = PlayerGold, strokeWidth = 3.dp)
+
+        if (controls) {
+            Column(
+                Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent, Color.Transparent, Color(0xE6000000)))),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 12.dp else 28.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ActionChip("BACK", onClick = onClose)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(title, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (savedPosition > 10_000L) Text("Resume ${timeText(savedPosition)}", color = PlayerGold, fontSize = 10.sp)
+                    }
+                    ActionChip("INFO", onClick = { panel = if (panel == "info") null else "info" })
+                }
+                Row(Modifier.fillMaxWidth().padding(bottom = if (compact) 8.dp else 20.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    ActionChip("−10s", onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) })
+                    Spacer(Modifier.width(12.dp))
+                    ActionChip(if (isPlaying) "PAUSE" else "PLAY", onClick = { if (player.isPlaying) player.pause() else { error = null; player.play() } })
+                    Spacer(Modifier.width(12.dp))
+                    ActionChip("+30s", onClick = { player.seekTo(player.currentPosition + 30_000L) })
+                }
+                Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 10.dp else 28.dp, vertical = 10.dp)) {
+                    error?.let { err ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(err, color = Color(0xFFFFB5A8), fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            ActionChip("RETRY", onClick = { error = null; player.prepare(); player.playWhenReady = true })
+                        }
+                    }
+                    Slider(
+                        value = (if (scrubbing) scrubMs else position).toFloat().coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
+                        onValueChange = { scrubMs = it.toLong(); scrubbing = true },
+                        onValueChangeFinished = { player.seekTo(scrubMs); scrubbing = false },
+                        valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
+                        modifier = Modifier.fillMaxWidth().height(28.dp),
+                    )
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(timeText(if (scrubbing) scrubMs else position), color = Color.White, fontSize = 10.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text(if (duration > 0) timeText(duration) else "LIVE / UNKNOWN", color = Color.White.copy(alpha = .8f), fontSize = 10.sp)
+                    }
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ActionChip("AUDIO", onClick = { panel = if (panel == "audio") null else "audio" })
+                        ActionChip("SUBTITLES", onClick = { panel = if (panel == "text") null else "text" })
+                        ActionChip("SYNC ${delayText(delayUs.get())}", onClick = { panel = if (panel == "sync") null else "sync" })
+                        ActionChip("${speed}×", onClick = {
+                            val rates = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+                            speed = rates[(rates.indexOf(speed).coerceAtLeast(0) + 1) % rates.size]
+                            prefs.edit().putFloat("speed_$playbackKey", speed).apply()
+                            player.setPlaybackSpeed(speed)
+                        })
+                        ActionChip(aspects[aspect].second, onClick = {
+                            aspect = (aspect + 1) % aspects.size
+                            prefs.edit().putInt("aspect_$playbackKey", aspect).apply()
+                        })
+                        if (isSeries) ActionChip("NEXT EPISODE", onClick = onNextEpisode)
+                    }
+                }
+            }
+        }
+        panel?.let { selectedPanel ->
+            PlayerOptionsPanel(
+                panel = selectedPanel, tracks = tracks, player = player, prefs = prefs, delayUs = delayUs,
+                playbackKey = playbackKey, onClose = { panel = null },
+                modifier = Modifier.align(Alignment.Center).fillMaxWidth(if (compact) .94f else .72f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerOptionsPanel(
+    panel: String, tracks: Tracks, player: ExoPlayer, prefs: SharedPreferences, delayUs: AtomicLong,
+    playbackKey: String, onClose: () -> Unit, modifier: Modifier,
+) {
+    val type = when (panel) { "audio" -> C.TRACK_TYPE_AUDIO; "text" -> C.TRACK_TYPE_TEXT; else -> C.TRACK_TYPE_UNKNOWN }
+    val options = if (type == C.TRACK_TYPE_UNKNOWN) emptyList() else trackOptions(tracks, type)
+    Column(modifier.heightIn(max = 430.dp).background(PlayerPanel, RoundedCornerShape(18.dp)).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(when (panel) { "audio" -> "AUDIO TRACKS"; "text" -> "SUBTITLE TRACKS"; "sync" -> "SUBTITLE SYNC"; else -> "PLAYBACK INFORMATION" }, color = PlayerGold, fontSize = 11.sp)
+            Spacer(Modifier.weight(1f)); ActionChip("CLOSE", onClick = onClose)
+        }
+        Spacer(Modifier.height(8.dp))
+        when (panel) {
+            "audio", "text" -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (panel == "text") TrackOptionRow("Off", false) {
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).clearOverridesOfType(C.TRACK_TYPE_TEXT).build()
+                    prefs.edit().remove("subtitle_language").putBoolean("subtitle_disabled", true).apply()
+                }
+                if (options.isEmpty()) Text("No tracks reported by the player yet.", color = Color.White, fontSize = 11.sp)
+                options.forEach { option ->
+                    TrackOptionRow("${if (option.selected) "✓ " else ""}${option.label}${if (option.supported) "" else " · unsupported"}", option.selected, option.supported) {
+                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(type, false).clearOverridesOfType(type)
+                            .setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.index)).build()
+                        option.format.language?.takeIf { it.isNotBlank() }?.let { lang ->
+                            val key = if (type == C.TRACK_TYPE_AUDIO) "audio_language" else "subtitle_language"
+                            prefs.edit().putString(key, lang).apply()
+                            if (type == C.TRACK_TYPE_TEXT) prefs.edit().putBoolean("subtitle_disabled", false).apply()
+                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                .apply { if (type == C.TRACK_TYPE_AUDIO) setPreferredAudioLanguage(lang) else setPreferredTextLanguage(lang) }.build()
+                        }
+                    }
+                }
+            }
+            "sync" -> {
+                Text("Positive values delay subtitles; negative values show them earlier. Applies to embedded and external text tracks.", color = Color.White.copy(alpha = .8f), fontSize = 11.sp, lineHeight = 16.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ActionChip("−0.5s", onClick = { changeDelay(-500, delayUs, prefs, playbackKey) })
+                    ActionChip("RESET", onClick = { delayUs.set(0); prefs.edit().putLong("subtitle_delay_$playbackKey", 0).apply() })
+                    ActionChip("+0.5s", onClick = { changeDelay(500, delayUs, prefs, playbackKey) })
+                    Text(delayText(delayUs.get()), color = Color.White, fontSize = 13.sp)
+                }
+            }
+            else -> {
+                val all = trackOptions(tracks, C.TRACK_TYPE_VIDEO) + trackOptions(tracks, C.TRACK_TYPE_AUDIO) + trackOptions(tracks, C.TRACK_TYPE_TEXT)
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Media3-parsed track data; provider labels and filenames are not treated as verified capabilities.", color = Color.White.copy(alpha = .75f), fontSize = 10.sp, lineHeight = 14.sp)
+                    val container = all.mapNotNull { it.format.containerMimeType }.distinct().joinToString().ifBlank { "Not reported" }
+                    Text("Container reported: $container", color = Color.White, fontSize = 11.sp)
+                    all.forEach { option ->
+                        Text("${trackType(option.type)} · ${option.label} · ${if (option.selected) "selected" else if (option.supported) "supported" else "unsupported by device"}", color = Color.White, fontSize = 10.sp)
+                        Text(formatInfo(option.format), color = Color.White.copy(alpha = .75f), fontSize = 10.sp, modifier = Modifier.padding(start = 8.dp, bottom = 4.dp))
+                    }
+                    Text("Atmos is not claimed unless the pipeline reports it explicitly.", color = Color.White.copy(alpha = .65f), fontSize = 10.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackOptionRow(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(if (selected) Color(0x3324A17A) else Color.Transparent, RoundedCornerShape(8.dp))
+        .clickable(enabled = enabled, onClick = onClick).focusable().padding(horizontal = 9.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = if (enabled) Color.White else Color.White.copy(alpha = .45f), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private data class TrackOption(val group: Tracks.Group, val index: Int, val type: Int, val format: Format, val selected: Boolean, val supported: Boolean, val label: String)
+
+private fun trackOptions(tracks: Tracks, type: Int): List<TrackOption> = tracks.groups.filter { it.type == type }.flatMap { group ->
+    (0 until group.length).map { index ->
+        val format = group.getTrackFormat(index)
+        TrackOption(group, index, type, format, group.isTrackSelected(index), group.isTrackSupported(index),
+            listOfNotNull(format.label, format.language?.takeIf(String::isNotBlank), format.sampleMimeType, format.codecs).distinct().joinToString(" · ").ifBlank { "Track ${index + 1}" })
+    }
+}
+
+private fun formatInfo(format: Format): String {
+    val resolution = if (format.height > 0) "${format.width.takeIf { it > 0 }?.let { "${it}×" }.orEmpty()}${format.height}p" else null
+    val hdr = when (format.colorInfo?.colorTransfer) {
+        C.COLOR_TRANSFER_ST2084 -> "HDR transfer PQ/ST2084"
+        C.COLOR_TRANSFER_HLG -> "HDR transfer HLG"
+        else -> null
+    }
+    val audio = if (format.channelCount > 0) {
+        val layout = when (format.channelCount) { 1 -> "mono"; 2 -> "stereo"; 6 -> "5.1"; 8 -> "7.1"; else -> "${format.channelCount} channels" }
+        listOfNotNull(layout, format.sampleRate.takeIf { it > 0 }?.let { "$it Hz" }).joinToString(" · ")
+    } else null
+    return listOfNotNull(resolution, hdr, audio, format.sampleMimeType?.let { "sample $it" }, format.codecs?.let { "codec $it" }, format.containerMimeType?.let { "container $it" }, format.averageBitrate.takeIf { it > 0 }?.let { "${it / 1000} kb/s" }).joinToString(" · ").ifBlank { "No detailed format information reported" }
+}
+
+private fun trackType(type: Int) = when (type) { C.TRACK_TYPE_VIDEO -> "VIDEO"; C.TRACK_TYPE_AUDIO -> "AUDIO"; C.TRACK_TYPE_TEXT -> "SUBTITLE"; else -> "TRACK" }
+private fun changeDelay(deltaMs: Long, offsetUs: AtomicLong, prefs: SharedPreferences, key: String) {
+    val value = (offsetUs.get() + deltaMs * 1000L).coerceIn(-30_000_000L, 30_000_000L)
+    offsetUs.set(value); prefs.edit().putLong("subtitle_delay_$key", value).apply()
+}
+private fun delayText(us: Long) = "${if (us > 0) "+" else ""}${"%.1f".format(us / 1_000_000.0)}s"
+private fun timeText(ms: Long): String {
+    val total = ms.coerceAtLeast(0L) / 1000L; val hours = total / 3600; val mins = total % 3600 / 60
+    return if (hours > 0) "%d:%02d:%02d".format(hours, mins, total % 60) else "%02d:%02d".format(mins, total % 60)
+}
+private fun hashKey(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
+private tailrec fun Context.findActivity(): Activity? = when (this) { is Activity -> this; is ContextWrapper -> baseContext.findActivity(); else -> null }
