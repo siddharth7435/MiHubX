@@ -43,7 +43,7 @@ jobs:
           ./gradlew --no-daemon :core:protocol:test :app:lintDebug :app:assembleDebug > gradle-output.log 2>&1
           result=$?
           if [ "$result" -ne 0 ]; then
-            grep -E '^(e: |FAILURE:|\* What went wrong:|Execution failed|> Task .* FAILED)' gradle-output.log | head -n 8 | while IFS= read -r line; do
+            grep -iE '^(e: |FAILURE:|\* What went wrong:|Execution failed|> Task .* FAILED)|error:|warning:|lint' gradle-output.log | head -n 8 | while IFS= read -r line; do
               echo "::error::$line"
             done
             tail -n 35 gradle-output.log | sed -n '/^\* Try:/,$p' | while IFS= read -r line; do
