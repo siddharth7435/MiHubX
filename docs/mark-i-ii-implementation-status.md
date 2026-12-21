@@ -6,7 +6,7 @@
 
 - Native Android application Gradle project: Kotlin, AndroidX, min SDK 23, compile/target SDK 35, Gradle 8.11.1 wrapper configuration.
 - `:app` and platform-independent `:core:protocol` modules.
-- TV launcher activity/features, dark cinematic Compose UI, navigation for Home/Movies/Series/Discover/Search/Details/Library/Add-ons/Settings, focus borders/scales, lazy rows/grids and animated screen changes.
+- Android TV and phone launcher support. The UI keeps D-pad-focused navigation on TV and uses a compact touch-friendly bottom navigation on phones, with responsive browse grids, search/filter controls and vertical title details in portrait.
 - TMDB Retrofit integration for trending movie/series rows, movie/TV search, discovery filters (genre/year), pagination, details with credits/external IDs, genres, and TV season/episode metadata. No API token is embedded; Settings accepts a Read Access Token and stores it with Android Keystore-backed AES/GCM encryption.
 - Room persistence for add-ons, local library and expiring metadata cache. Add-on manifest/config URLs are encrypted before storage; the stable provider key is a SHA-256 digest of the canonical URL.
 - Universal manifest parsing and capability checks for string and object-form resources, types, ID prefixes, catalogs and configurable hints. Resource and catalog route builders preserve provider path prefixes; response parsing covers catalog/meta/stream/subtitle payloads.
@@ -19,10 +19,10 @@
 
 ## Current build/test outcome
 
-A GitHub Actions build completed successfully (run `50745818796`): `:core:protocol:test`, `:app:lintDebug`, and `:app:assembleDebug` all passed on JDK 17 with Android SDK 35. The installable debug APK was published as a GitHub Release asset:
+A GitHub Actions build completed successfully for the phone-compatible app (run `50758665046`): `:core:protocol:test`, `:app:lintDebug`, and `:app:assembleDebug` all passed on JDK 17 with Android SDK 35. The installable debug APK was published as a GitHub Release asset:
 
 - Download: https://github.com/siddharth7435/MiHubX/releases/latest/download/app-debug.apk
-- Build artifact size at publication: 15,178,272 bytes.
+- Build artifact size at publication: 15,194,690 bytes.
 
 The local sandbox still has no JDK or Android SDK, so Gradle cannot be run locally. Compilation, protocol tests, lint, and APK packaging are CI-verified; UI/instrumentation tests, emulator tests, and physical TV playback are not. No hardware/device validation is claimed.
 
