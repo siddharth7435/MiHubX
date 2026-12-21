@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Uri
-import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
@@ -53,7 +54,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +63,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -110,9 +111,9 @@ fun PlayerOverlay(
     title: String,
     subtitles: List<AddonSubtitle>,
     isSeries: Boolean,
+    progressId: String,
     onClose: () -> Unit,
     onNextEpisode: () -> Unit,
-    onPlaybackFailure: (failedUrl: String, reason: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -134,7 +135,7 @@ fun PlayerOverlay(
         }
     }
     val prefs = remember(context) { context.getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE) }
-    val playbackKey = remember(url, title) { hashKey("$title|$url") }
+    val playbackKey = remember(progressId, url, title) { hashKey(progressId.ifBlank { "$title|$url" }) }
     val savedPosition = remember(playbackKey) { prefs.getLong("position_$playbackKey", 0L) }
     val delayUs = remember(playbackKey) { AtomicLong(prefs.getLong("subtitle_delay_$playbackKey", 0L)) }
     val preferredAudio = remember { prefs.getString("audio_language", null) }
@@ -163,7 +164,8 @@ fun PlayerOverlay(
             .build().apply {
                 setHandleAudioBecomingNoisy(true)
                 trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
-                    preferredAudio?.let(::setPreferredAudioLanguage)
+                    if (preferredAudio.isNullOrBlank()) setPreferredAudioLanguage("hi") else setPreferredAudioLanguage(preferredAudio)
+                    setPreferredAudioMimeTypes("audio/eac3-joc")
                     preferredText?.let(::setPreferredTextLanguage)
                     if (subtitlesDisabled) setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 }.build()
@@ -204,31 +206,16 @@ fun PlayerOverlay(
     val aspects = listOf(AspectRatioFrameLayout.RESIZE_MODE_FIT to "FIT", AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "ZOOM", AspectRatioFrameLayout.RESIZE_MODE_FILL to "STRETCH")
     val focusRequester = remember { FocusRequester() }
     val compact = LocalConfiguration.current.screenWidthDp < 600
-    val latestPlaybackFailure by rememberUpdatedState(onPlaybackFailure)
+    var entered by remember(url) { mutableStateOf(false) }
+    val enterProgress by animateFloatAsState(if (entered) 1f else 0f, animationSpec = tween(180), label = "player-enter")
+    LaunchedEffect(url) { entered = true }
 
     DisposableEffect(player, playbackKey) {
         var resumeApplied = savedPosition <= 10_000L
-        var hasPlayed = false
-        var bufferingStartedAt = 0L
-        val recentRebufferEvents = mutableListOf<Pair<Long, Long>>()
         val listener = object : Player.Listener {
             override fun onTracksChanged(tracksNow: Tracks) { tracks = tracksNow }
             override fun onPlaybackStateChanged(state: Int) {
                 playerState = state
-                if (state == Player.STATE_BUFFERING && hasPlayed && bufferingStartedAt == 0L) {
-                    bufferingStartedAt = SystemClock.elapsedRealtime()
-                } else if (state == Player.STATE_READY && bufferingStartedAt > 0L) {
-                    val now = SystemClock.elapsedRealtime()
-                    recentRebufferEvents += now to (now - bufferingStartedAt)
-                    recentRebufferEvents.removeAll { now - it.first > 90_000L }
-                    bufferingStartedAt = 0L
-                    val totalStallMs = recentRebufferEvents.sumOf { it.second }
-                    if (recentRebufferEvents.size >= 3 && totalStallMs >= 20_000L) {
-                        val message = "Repeated buffering (${recentRebufferEvents.size} stalls in 90 seconds)"
-                        error = message
-                        latestPlaybackFailure(url, message)
-                    }
-                }
                 if (state == Player.STATE_READY && !resumeApplied) {
                     if (player.duration > savedPosition + 10_000L) player.seekTo(savedPosition)
                     else prefs.edit().remove("position_$playbackKey").apply()
@@ -236,14 +223,9 @@ fun PlayerOverlay(
                 }
                 if (state == Player.STATE_ENDED) prefs.edit().remove("position_$playbackKey").apply()
             }
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-                if (playing) hasPlayed = true
-            }
+            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
             override fun onPlayerError(exception: PlaybackException) {
-                val message = "${exception.errorCodeName}: ${exception.message ?: "Playback failed"}"
-                error = message
-                latestPlaybackFailure(url, message)
+                error = "${exception.errorCodeName}: ${exception.message ?: "Playback failed"}"
             }
         }
         player.addListener(listener)
@@ -282,22 +264,13 @@ fun PlayerOverlay(
         }
     }
     LaunchedEffect(player) { runCatching { focusRequester.requestFocus() } }
-    LaunchedEffect(player, url, playerState) {
-        if (playerState == Player.STATE_BUFFERING) {
-            delay(25_000)
-            if (player.playbackState == Player.STATE_BUFFERING) {
-                val message = "Source stayed in buffering for 25 seconds"
-                error = message
-                latestPlaybackFailure(url, message)
-            }
-        }
-    }
     LaunchedEffect(controls, isPlaying, panel) {
         if (controls && isPlaying && panel == null) { delay(6_000); controls = false }
     }
 
     Box(
-        modifier.fillMaxSize().background(Color.Black).focusRequester(focusRequester).focusable()
+        modifier.fillMaxSize().graphicsLayer(alpha = enterProgress, scaleX = .985f + .015f * enterProgress, scaleY = .985f + .015f * enterProgress)
+            .background(Color.Black).focusRequester(focusRequester).focusable()
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
@@ -406,9 +379,10 @@ private fun PlayerIconControl(
     enabled: Boolean = true,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.06f else 1f, animationSpec = tween(120), label = "player-control-focus")
     val shape = RoundedCornerShape(if (prominent) 18.dp else 12.dp)
     Column(
-        Modifier.width(if (prominent) 82.dp else 68.dp)
+        Modifier.width(if (prominent) 82.dp else 68.dp).graphicsLayer(scaleX = scale, scaleY = scale)
             .onFocusChanged { focused = it.isFocused }
             .clip(shape)
             .background(if (prominent) Color(0xDDFFFFFF) else Color(0x66181D26))
@@ -449,6 +423,7 @@ private fun PlayerOptionsPanel(
         Spacer(Modifier.height(8.dp))
         when (panel) {
             "audio", "text" -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (panel == "audio") Text("Hindi is preferred when present; choose an available English/original track below. Atmos depends on the actual track and device output support.", color = Color.White.copy(alpha = .72f), fontSize = 10.sp, lineHeight = 14.sp)
                 if (panel == "text") TrackOptionRow("Off", false) {
                     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).clearOverridesOfType(C.TRACK_TYPE_TEXT).build()
                     prefs.edit().remove("subtitle_language").putBoolean("subtitle_disabled", true).apply()

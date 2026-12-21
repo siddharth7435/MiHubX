@@ -135,9 +135,9 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 title = state.playerTitle,
                 subtitles = state.playerSubtitles,
                 isSeries = state.details?.item?.mediaType == "tv",
+                progressId = state.playerProgressId,
                 onClose = viewModel::closePlayer,
                 onNextEpisode = viewModel::playNextEpisode,
-                onPlaybackFailure = viewModel::playbackFailed,
                 modifier = Modifier.fillMaxSize(),
             )
         }

@@ -72,6 +72,7 @@ data class AppUiState(
     val episodeRows: List<com.mihubx.app.data.TmdbEpisode> = emptyList(),
     val playerUrl: String? = null,
     val playerTitle: String = "",
+    val playerProgressId: String = "",
     val playerSubtitles: List<AddonSubtitle> = emptyList(),
     val toast: String? = null,
 )
@@ -80,9 +81,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as MiHubXApplication).graph
     private val _state = MutableStateFlow(AppUiState(tmdbConfigured = !graph.secureStore.getTmdbToken().isNullOrBlank()))
     val state: StateFlow<AppUiState> = _state.asStateFlow()
-    private var playbackCandidates: List<StreamChoice> = emptyList()
-    private var playbackCandidateIndex = -1
-    private var playbackAttemptId = 0L
 
     init {
         viewModelScope.launch {
@@ -111,7 +109,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { s -> s.copy(library = entries.map { it.toMediaRef() }) }
             }
         }
+        preinstallSuggestedAddons()
         if (_state.value.tmdbConfigured) loadHome()
+    }
+
+    private fun preinstallSuggestedAddons() {
+        val preferences = getApplication<Application>().getSharedPreferences("mihubx_setup", 0)
+        if (preferences.getBoolean("suggested_addons_installed", false)) return
+        viewModelScope.launch {
+            _state.update { it.copy(providerBusy = true, providerMessage = "Installing the suggested add-ons…") }
+            val results = providerPresets.map { preset ->
+                preset.name to graph.addonRepository.validateAndInstall(preset.manifestUrl, preset.configureUrl)
+            }
+            val installed = results.filter { it.second.isSuccess }.map { it.first }
+            val failed = results.filter { it.second.isFailure }.map { it.first }
+            if (failed.isEmpty()) preferences.edit().putBoolean("suggested_addons_installed", true).apply()
+            _state.update { current ->
+                current.copy(
+                    providerBusy = false,
+                    providerMessage = if (failed.isEmpty()) {
+                        "Suggested add-ons installed and enabled: ${installed.joinToString()}."
+                    } else {
+                        "Installed ${installed.size}/${results.size} suggested add-ons. Could not install ${failed.joinToString()}; retry from Add-ons when online.",
+                    },
+                )
+            }
+        }
     }
 
     fun navigate(tab: MainTab) {
@@ -352,39 +375,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun play(choice: StreamChoice) {
-        if (choice.playableUrl == null) {
+        val url = choice.playableUrl ?: run {
             _state.update { it.copy(toast = "This result is not a direct HTTPS source supported by the player.") }
             return
         }
-        val ranked = _state.value.details?.streams.orEmpty()
-            .filter { it.playableUrl != null }
-            .sortedWith(compareByDescending<StreamChoice> { it.advisoryRank })
-        playbackCandidates = listOf(choice) + ranked.filter { it.playableUrl != choice.playableUrl }
-        playbackCandidateIndex = 0
-        playbackAttemptId++
-        openPlaybackCandidate(choice, playbackAttemptId)
-    }
-
-    /** Called for an actual Media3 error or a source that remains buffering too long. */
-    fun playbackFailed(failedUrl: String, reason: String) {
-        if (_state.value.playerUrl != failedUrl) return
-        val nextIndex = playbackCandidateIndex + 1
-        val next = playbackCandidates.getOrNull(nextIndex)
-        if (next == null) {
-            val attempted = playbackCandidates.size
-            playbackCandidates = emptyList()
-            playbackCandidateIndex = -1
-            _state.update { it.copy(playerUrl = null, playerSubtitles = emptyList(), toast = "All $attempted ranked direct source(s) failed to open. Last issue: ${reason.take(100)}") }
-            return
+        val progressId = "${choice.type}:${choice.mediaId}"
+        _state.update {
+            it.copy(playerUrl = url, playerTitle = choice.label, playerProgressId = progressId, playerSubtitles = choice.stream.subtitles, toast = null)
         }
-        playbackCandidateIndex = nextIndex
-        _state.update { it.copy(toast = "Source did not open; trying ${next.providerName} next…") }
-        openPlaybackCandidate(next, playbackAttemptId)
-    }
-
-    private fun openPlaybackCandidate(choice: StreamChoice, attemptId: Long) {
-        val url = choice.playableUrl ?: return
-        _state.update { it.copy(playerUrl = url, playerTitle = choice.label, playerSubtitles = choice.stream.subtitles, toast = "Opening ${choice.providerName} source…") }
         viewModelScope.launch {
             val providers = graph.database.addons().enabled()
             val externalSubs = supervisorScope {
@@ -394,8 +392,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     async<List<AddonSubtitle>> { runCatching { graph.addonRepository.getSubtitles(entity, choice.type, choice.mediaId) }.getOrDefault(emptyList()) }
                 }.awaitAll().flatten()
             }
-            if (attemptId == playbackAttemptId && _state.value.playerUrl == url) {
-                _state.update { it.copy(playerSubtitles = (choice.stream.subtitles + externalSubs).distinctBy(AddonSubtitle::url), toast = null) }
+            if (_state.value.playerUrl == url && _state.value.playerProgressId == progressId) {
+                _state.update { it.copy(playerSubtitles = (choice.stream.subtitles + externalSubs).distinctBy(AddonSubtitle::url)) }
             }
         }
     }
@@ -425,7 +423,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun closePlayer() = _state.update { it.copy(playerUrl = null, playerSubtitles = emptyList()) }
+    fun closePlayer() = _state.update { it.copy(playerUrl = null, playerProgressId = "", playerSubtitles = emptyList()) }
     fun closeDetails() = _state.update { it.copy(details = null, episodeRows = emptyList()) }
 
     fun toggleLibrary(item: MediaRef) {
