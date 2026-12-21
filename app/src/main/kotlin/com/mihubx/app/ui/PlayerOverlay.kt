@@ -228,7 +228,7 @@ fun PlayerOverlay(
     ) {
         val exoPlayer = player
         AndroidView(
-            factory = { ctx -> PlayerView(ctx).apply { useController = false; player = exoPlayer } },
+            factory = { ctx -> PlayerView(ctx).apply { useController = false; this.player = exoPlayer } },
             modifier = Modifier.fillMaxSize().clickable { controls = true },
             update = { it.player = exoPlayer; it.resizeMode = aspects[aspect].first },
         )
