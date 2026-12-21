@@ -1,0 +1,165 @@
+package com.mihubx.app.data
+
+import com.google.gson.JsonObject
+import com.mihubx.protocol.AddonStream
+import com.mihubx.protocol.AddonSubtitle
+
+@JvmInline value class ScreenId(val value: String)
+
+data class MediaRef(
+    val key: String,
+    val title: String,
+    val originalTitle: String? = null,
+    val mediaType: String = "movie",
+    val overview: String? = null,
+    val posterUrl: String? = null,
+    val backdropUrl: String? = null,
+    val year: String? = null,
+    val rating: Double? = null,
+    val ratingSource: String = "TMDB",
+    val tmdbId: Long? = null,
+    val imdbId: String? = null,
+    val genres: List<String> = emptyList(),
+    val providerId: String? = null,
+) {
+    val contentId: String? get() = imdbId?.takeIf(String::isNotBlank)
+        ?: tmdbId?.let { "tmdb:$it" }
+        ?: key.takeIf { it.startsWith("tt") || it.startsWith("kitsu") || it.startsWith("tmdb:") }
+}
+
+data class HomeSection(val title: String, val items: List<MediaRef>)
+data class MediaPage(val items: List<MediaRef>, val page: Int, val totalPages: Int)
+
+data class StreamChoice(
+    val providerKey: String,
+    val providerName: String,
+    val stream: AddonStream,
+    val mediaId: String,
+    val type: String,
+) {
+    val playableUrl: String? get() = stream.url?.takeIf { it.startsWith("https://", ignoreCase = true) }
+    val label: String get() = stream.name?.takeIf(String::isNotBlank)
+        ?: stream.title?.lineSequence()?.firstOrNull()?.take(120)
+        ?: providerName
+}
+
+data class UiProvider(
+    val key: String,
+    val name: String,
+    val version: String,
+    val description: String?,
+    val resources: List<String>,
+    val enabled: Boolean,
+    val status: String,
+    val validatedAt: Long,
+    val configureUrl: String?,
+    val manifestUrl: String,
+)
+
+data class GenreFilter(val id: Int, val name: String)
+
+data class DetailState(
+    val item: MediaRef,
+    val details: TmdbDetails? = null,
+    val streams: List<StreamChoice> = emptyList(),
+    val loading: Boolean = true,
+    val error: String? = null,
+    val selectedSeason: Int = 1,
+    val selectedEpisode: Int = 1,
+)
+
+data class BrowsePageState(
+    val items: List<MediaRef> = emptyList(),
+    val page: Int = 1,
+    val totalPages: Int = 1,
+    val loading: Boolean = false,
+    val error: String? = null,
+    val genreId: Int? = null,
+    val year: Int? = null,
+)
+
+fun TmdbTitle.toMediaRef(): MediaRef = MediaRef(
+    key = "${mediaType}:$id",
+    title = displayTitle,
+    originalTitle = originalTitle ?: originalName,
+    mediaType = mediaType,
+    overview = overview,
+    posterUrl = posterUrl,
+    backdropUrl = backdropUrl,
+    year = year,
+    rating = rating,
+    tmdbId = id,
+    imdbId = null,
+    genres = genreIds.map { it.toString() },
+)
+
+fun TmdbDetails.toMediaRef(): MediaRef = MediaRef(
+    key = "${mediaType}:$id",
+    title = displayTitle,
+    originalTitle = originalTitle ?: originalName,
+    mediaType = mediaType,
+    overview = overview,
+    posterUrl = posterUrl,
+    backdropUrl = backdropUrl,
+    year = year,
+    rating = rating,
+    tmdbId = id,
+    imdbId = imdb,
+    genres = genres.map { it.name },
+)
+
+fun JsonObject.toMediaRef(providerKey: String): MediaRef? {
+    val contentId = get("id")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
+    val declaredType = get("type")?.asString ?: "movie"
+    val type = if (declaredType == "series") "tv" else declaredType
+    val name = get("name")?.asString ?: get("title")?.asString ?: return null
+    val poster = get("poster")?.asString?.takeIf(String::isNotBlank)
+    val backdrop = get("background")?.asString?.takeIf(String::isNotBlank)
+    val description = get("description")?.asString
+    val release = get("releaseInfo")?.asString
+    val rating = get("imdbRating")?.asString?.toDoubleOrNull()
+    val tmdb = contentId.removePrefix("tmdb:").toLongOrNull()
+    val genres = getAsJsonArray("genres")?.mapNotNull { runCatching { it.asString }.getOrNull() }.orEmpty()
+    return MediaRef(
+        key = "$providerKey:$contentId",
+        title = name,
+        mediaType = type,
+        overview = description,
+        posterUrl = poster,
+        backdropUrl = backdrop,
+        year = release?.take(4),
+        rating = rating,
+        ratingSource = "Add-on",
+        tmdbId = tmdb,
+        imdbId = contentId.takeIf { it.startsWith("tt") },
+        genres = genres,
+        providerId = providerKey,
+    )
+}
+
+fun MediaRef.libraryKey(): String {
+    val stableId = tmdbId?.takeIf { it > 0 }?.toString() ?: imdbId
+    if (stableId != null) return "$mediaType:$stableId"
+    return key.takeIf { it.startsWith("$mediaType:") } ?: "$mediaType:$key"
+}
+
+fun mergeMedia(items: List<MediaRef>): List<MediaRef> {
+    val grouped = linkedMapOf<String, MediaRef>()
+    items.forEach { item ->
+        val normalized = item.title.lowercase().filter(Char::isLetterOrDigit)
+        val identity = item.imdbId ?: "${item.mediaType}:${normalized}:${item.year.orEmpty()}"
+        val existing = grouped[identity]
+        if (existing == null) grouped[identity] = item
+        else grouped[identity] = existing.copy(
+            originalTitle = existing.originalTitle ?: item.originalTitle,
+            overview = existing.overview?.takeIf(String::isNotBlank) ?: item.overview,
+            posterUrl = existing.posterUrl ?: item.posterUrl,
+            backdropUrl = existing.backdropUrl ?: item.backdropUrl,
+            rating = existing.rating ?: item.rating,
+            genres = (existing.genres + item.genres).distinct(),
+            imdbId = existing.imdbId ?: item.imdbId,
+            tmdbId = existing.tmdbId ?: item.tmdbId,
+        )
+    }
+    return grouped.values.toList()
+}

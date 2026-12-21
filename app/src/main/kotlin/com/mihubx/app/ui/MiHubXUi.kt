@@ -1,0 +1,649 @@
+package com.mihubx.app.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import com.mihubx.app.MainTab
+import com.mihubx.app.MainViewModel
+import com.mihubx.app.data.BrowsePageState
+import com.mihubx.app.data.HomeSection
+import com.mihubx.app.data.MediaRef
+import com.mihubx.app.data.ProviderPreset
+import com.mihubx.app.data.StreamChoice
+import com.mihubx.app.data.providerPresets
+import com.mihubx.app.data.libraryKey
+import com.mihubx.protocol.AddonSubtitle
+import androidx.compose.ui.text.input.VisualTransformation
+
+private val Ink = Color(0xFF090B10)
+private val Panel = Color(0xFF12161E)
+private val PanelRaised = Color(0xFF1A202A)
+private val Brass = Color(0xFFC89B5D)
+private val Paper = Color(0xFFF2EEE7)
+private val Muted = Color(0xFF929BA8)
+private val Line = Color(0xFF282F3A)
+
+@Composable
+fun MiHubXUi(viewModel: MainViewModel) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    BackHandler(enabled = state.playerUrl != null || state.details != null) {
+        if (state.playerUrl != null) viewModel.closePlayer() else viewModel.closeDetails()
+    }
+
+    Box(Modifier.fillMaxSize().background(Ink)) {
+        Row(Modifier.fillMaxSize()) {
+            NavigationRail(selected = state.tab, onSelect = viewModel::navigate)
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Row(
+                    Modifier.fillMaxWidth().height(66.dp).padding(horizontal = 34.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(state.tab.label.uppercase(), color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+                    Spacer(Modifier.weight(1f))
+                    Text("MIHUBX", color = Brass, fontSize = 12.sp, letterSpacing = 3.sp, fontWeight = FontWeight.Bold)
+                }
+                Crossfade(targetState = state.tab, modifier = Modifier.weight(1f).fillMaxWidth(), label = "main-screen") { tab ->
+                    MainScreenContent(tab, state, viewModel, Modifier.fillMaxSize())
+                }
+            }
+        }
+
+        if (state.details != null) {
+            DetailsOverlay(state.details!!, state.episodeRows, state.library, viewModel, Modifier.fillMaxSize())
+        }
+        if (state.playerUrl != null) {
+            PlayerOverlay(state.playerUrl!!, state.playerTitle, state.playerSubtitles, viewModel::closePlayer, Modifier.fillMaxSize())
+        }
+        state.toast?.let { message ->
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp).background(PanelRaised, RoundedCornerShape(18.dp)).padding(horizontal = 22.dp, vertical = 12.dp)) {
+                Text(message, color = Paper, fontSize = 14.sp)
+            }
+            LaunchedEffect(message) { kotlinx.coroutines.delay(3500); viewModel.statusMessage(null) }
+        }
+    }
+}
+
+@Composable
+private fun NavigationRail(selected: MainTab, onSelect: (MainTab) -> Unit) {
+    Column(
+        Modifier.width(182.dp).fillMaxHeight().background(Color(0xFF0D1016)).padding(start = 22.dp, end = 16.dp, top = 26.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp, bottom = 27.dp)) {
+            Box(Modifier.size(31.dp).background(Brass, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
+                Text("M", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Black)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text("MIHUBX", color = Paper, fontSize = 14.sp, fontWeight = FontWeight.Black, letterSpacing = 1.6.sp)
+                Text("CINEMA, CURATED", color = Muted, fontSize = 7.sp, letterSpacing = 1.3.sp)
+            }
+        }
+        val tabs = listOf(MainTab.Home, MainTab.Movies, MainTab.Series, MainTab.Discover, MainTab.Search, MainTab.Library, MainTab.Addons, MainTab.Settings)
+        tabs.forEach { tab ->
+            var focused by remember { mutableStateOf(false) }
+            val scale by animateFloatAsState(if (focused) 1.035f else 1f, label = "nav-focus")
+            Row(
+                Modifier.fillMaxWidth().height(45.dp).graphicsLayer(scaleX = scale, scaleY = scale)
+                    .onFocusChanged { focused = it.isFocused }
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (tab == selected) Color(0xFF1D222B) else Color.Transparent)
+                    .border(if (focused) BorderStroke(1.dp, Brass.copy(alpha = .9f)) else BorderStroke(1.dp, Color.Transparent), RoundedCornerShape(12.dp))
+                    .clickable { onSelect(tab) }.focusable().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(tab.icon, color = if (tab == selected || focused) Brass else Muted, fontSize = 18.sp, modifier = Modifier.width(28.dp))
+                Text(tab.label, color = if (tab == selected || focused) Paper else Muted, fontSize = 13.sp, fontWeight = if (tab == selected) FontWeight.SemiBold else FontWeight.Normal)
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Text("A personal media hub", color = Color(0xFF65707E), fontSize = 10.sp, modifier = Modifier.padding(start = 12.dp))
+    }
+}
+
+@Composable
+private fun MainScreenContent(tab: MainTab, state: com.mihubx.app.AppUiState, vm: MainViewModel, modifier: Modifier = Modifier) {
+    when (tab) {
+        MainTab.Home -> HomeScreen(state.homeSections, state.homeLoading, state.homeError, state.tmdbConfigured, vm, modifier)
+        MainTab.Movies -> BrowseScreen("Movies", "movie", state.browse, state.genres, state.genreIndex, state.yearFilter, vm, modifier)
+        MainTab.Series -> BrowseScreen("Series", "tv", state.browse, state.genres, state.genreIndex, state.yearFilter, vm, modifier)
+        MainTab.Discover -> BrowseScreen("Discover", "movie", state.browse, state.genres, state.genreIndex, state.yearFilter, vm, modifier)
+        MainTab.Search -> SearchScreen(state, vm, modifier)
+        MainTab.Library -> LibraryScreen(state.library, vm, modifier)
+        MainTab.Addons -> AddonsScreen(state, vm, modifier)
+        MainTab.Settings -> SettingsScreen(state, vm, modifier)
+    }
+}
+
+@Composable
+private fun HomeScreen(
+    sections: List<HomeSection>, loading: Boolean, error: String?, configured: Boolean, vm: MainViewModel, modifier: Modifier,
+) {
+    Column(modifier.verticalScroll(rememberScrollState()).padding(bottom = 44.dp)) {
+        val featured = sections.firstOrNull()?.items?.firstOrNull()
+        if (featured != null) {
+            Hero(featured, vm, Modifier.fillMaxWidth().padding(start = 32.dp, end = 30.dp, bottom = 26.dp))
+        } else {
+            Box(
+                Modifier.fillMaxWidth().padding(start = 32.dp, end = 30.dp, bottom = 24.dp).height(300.dp)
+                    .clip(RoundedCornerShape(22.dp)).background(Brush.horizontalGradient(listOf(Color(0xFF171C25), Color(0xFF10131A), Color(0xFF11151D))))
+                    .padding(horizontal = 42.dp, vertical = 32.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Column(Modifier.widthIn(max = 580.dp)) {
+                    Text("YOUR NEXT\nGREAT STORY", color = Paper, fontSize = 37.sp, lineHeight = 43.sp, fontWeight = FontWeight.Light, letterSpacing = 1.2.sp)
+                    Spacer(Modifier.height(11.dp))
+                    Text(if (!configured) "Connect your TMDB account token and add trusted Stremio manifest URLs to build a live catalog." else "Your live catalog is being gathered from TMDB and installed add-ons." , color = Muted, fontSize = 14.sp, lineHeight = 21.sp)
+                    Spacer(Modifier.height(18.dp))
+                    if (!configured) ActionChip("SET UP TMDB IN SETTINGS", onClick = { vm.navigate(MainTab.Settings) })
+                    else ActionChip("REFRESH CATALOG", onClick = vm::loadHome)
+                }
+            }
+        }
+        if (loading) StatusLine("Refreshing your catalog…", modifier = Modifier.padding(start = 36.dp, bottom = 16.dp))
+        error?.let { StatusLine("TMDB: $it", modifier = Modifier.padding(start = 36.dp, bottom = 14.dp), warning = true) }
+        if (sections.isEmpty() && !loading) {
+            EmptyPanel("No catalog rows yet", "Add a provider that declares catalogs, or connect TMDB in Settings. Stream-only providers are queried from a title's details page.", Modifier.padding(horizontal = 34.dp))
+        }
+        sections.forEach { section -> MediaSection(section, vm) }
+    }
+}
+
+@Composable
+private fun Hero(item: MediaRef, vm: MainViewModel, modifier: Modifier = Modifier) {
+    Box(modifier.height(350.dp).clip(RoundedCornerShape(22.dp)).background(Panel)) {
+        item.backdropUrl?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize()) }
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color(0xE8090B10), Color(0xA8090B10), Color(0x12090B10)))))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xA0090B10)))))
+        Column(Modifier.align(Alignment.CenterStart).padding(start = 38.dp, end = 30.dp).widthIn(max = 600.dp)) {
+            Text("FEATURED", color = Brass, fontSize = 10.sp, letterSpacing = 3.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            Text(item.title, color = Paper, fontSize = 35.sp, lineHeight = 39.sp, fontWeight = FontWeight.Light, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(10.dp))
+            Text(listOfNotNull(item.year, item.mediaType.uppercase(), item.rating?.let { "TMDB ${"%.1f".format(it)}" }).joinToString("   ·   "), color = Muted, fontSize = 12.sp)
+            item.overview?.takeIf(String::isNotBlank)?.let {
+                Spacer(Modifier.height(12.dp))
+                Text(it, color = Color(0xFFD0D2D5), fontSize = 13.sp, lineHeight = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(18.dp))
+            ActionChip("VIEW DETAILS", onClick = { vm.openDetails(item) })
+        }
+    }
+}
+
+@Composable
+private fun MediaSection(section: HomeSection, vm: MainViewModel) {
+    if (section.items.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(bottom = 23.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = 36.dp, end = 32.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(section.title, color = Paper, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Text("${section.items.size} TITLES", color = Muted, fontSize = 9.sp, letterSpacing = 1.4.sp)
+        }
+        LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 36.dp, end = 38.dp), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+            items(section.items, key = { it.key }) { item -> PosterCard(item, { vm.openDetails(item) }) }
+        }
+    }
+}
+
+@Composable
+private fun PosterCard(item: MediaRef, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.055f else 1f, label = "poster-focus")
+    Column(
+        modifier.width(132.dp).graphicsLayer(scaleX = scale, scaleY = scale)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(RoundedCornerShape(13.dp))
+            .border(if (focused) BorderStroke(2.dp, Brass) else BorderStroke(1.dp, Line), RoundedCornerShape(13.dp))
+            .background(Panel).clickable(onClick = onClick).focusable(),
+    ) {
+        Box(Modifier.fillMaxWidth().height(184.dp).background(PanelRaised), contentAlignment = Alignment.Center) {
+            item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, modifier = Modifier.fillMaxSize()) }
+            if (item.posterUrl.isNullOrBlank()) Text(item.title.take(1).uppercase(), color = Brass, fontSize = 42.sp, fontWeight = FontWeight.Light)
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp)) {
+            Text(item.title, color = Paper, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
+            Text(listOfNotNull(item.year, item.rating?.let { "★ ${"%.1f".format(it)}" }).joinToString("  ·  ").ifBlank { item.mediaType.uppercase() }, color = Muted, fontSize = 10.sp, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun BrowseScreen(
+    title: String, type: String, page: BrowsePageState, genres: List<com.mihubx.app.data.GenreFilter>, genreIndex: Int, year: String,
+    vm: MainViewModel, modifier: Modifier,
+) {
+    Column(modifier.padding(horizontal = 34.dp).fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 10.dp)) {
+            Text(title, color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
+            Spacer(Modifier.width(28.dp))
+            if (genres.isNotEmpty()) ActionChip(genres.getOrNull(genreIndex)?.name ?: "All genres", onClick = { vm.rotateGenre(type) })
+            Spacer(Modifier.width(12.dp))
+            InputField(year, vm::setYearFilter, "Year", Modifier.width(110.dp))
+            Spacer(Modifier.width(8.dp))
+            ActionChip("APPLY", onClick = { vm.loadBrowse(type) })
+            Spacer(Modifier.weight(1f))
+            Text("PAGE ${page.page} / ${page.totalPages}", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+        }
+        page.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(bottom = 10.dp)) }
+        if (page.loading && page.items.isEmpty()) StatusLine("Loading live titles…")
+        if (page.items.isEmpty() && !page.loading && page.error == null) EmptyPanel("Nothing to show", "Connect TMDB in Settings, then refresh this screen.")
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 22.dp)) {
+            items(page.items.chunked(6), key = { row -> row.firstOrNull()?.key ?: row.hashCode().toString() }) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) { row.forEach { PosterCard(it, { vm.openDetails(it) }) } }
+            }
+            if (page.page < page.totalPages) item { ActionChip(if (page.loading) "LOADING…" else "LOAD MORE", onClick = { vm.nextBrowsePage(type) }) }
+        }
+    }
+}
+
+@Composable
+private fun SearchScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, modifier: Modifier) {
+    Column(modifier.fillMaxSize().padding(horizontal = 34.dp)) {
+        Text("Search", color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
+        Spacer(Modifier.height(13.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            InputField(state.searchDraft, vm::setSearchDraft, "Search movies and series", Modifier.weight(1f), onSearch = { vm.runSearch() })
+            ActionChip("SEARCH", onClick = { vm.runSearch() })
+            listOf("all" to "All", "movie" to "Movies", "tv" to "Series").forEach { (value, label) ->
+                ActionChip(label, selected = state.searchMode == value, onClick = { vm.setSearchMode(value) })
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        state.searchResults.error?.let { StatusLine(it, warning = true) }
+        if (state.searchBusy) StatusLine("Searching TMDB…")
+        if (state.searchResults.items.isEmpty() && !state.searchBusy && state.searchResults.error == null) {
+            EmptyPanel("Find your next watch", "Search results are live from TMDB. Select a title to see metadata and ask installed add-ons for available playback options.")
+        }
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 12.dp, bottom = 24.dp)) {
+            items(state.searchResults.items.chunked(6), key = { it.firstOrNull()?.key ?: it.hashCode().toString() }) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) { row.forEach { PosterCard(it, { vm.openDetails(it) }) } }
+            }
+            if (state.searchResults.page < state.searchResults.totalPages && state.searchResults.items.isNotEmpty()) item { ActionChip("LOAD MORE RESULTS", onClick = vm::nextSearchPage) }
+        }
+    }
+}
+
+@Composable
+private fun LibraryScreen(items: List<MediaRef>, vm: MainViewModel, modifier: Modifier) {
+    Column(modifier.fillMaxSize().padding(start = 34.dp, end = 28.dp, top = 8.dp)) {
+        Text("Your Library", color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
+        Spacer(Modifier.height(8.dp))
+        Text("Saved titles stay on this device.", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(20.dp))
+        if (items.isEmpty()) EmptyPanel("Your list is ready", "Save a movie or series from its details page to keep it here.")
+        else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(items.chunked(6), key = { it.firstOrNull()?.key ?: it.hashCode().toString() }) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) { row.forEach { PosterCard(it, { vm.openDetails(it) }) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailsOverlay(
+    detail: com.mihubx.app.data.DetailState, episodes: List<com.mihubx.app.data.TmdbEpisode>, library: List<MediaRef>, vm: MainViewModel, modifier: Modifier,
+) {
+    val metadata = detail.details
+    val seasons = metadata?.seasons.orEmpty()
+    val item = metadata?.toMediaRef() ?: detail.item
+    Box(modifier.background(Ink.copy(alpha = .985f))) {
+        item.backdropUrl?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxWidth().height(350.dp)) }
+        Box(Modifier.fillMaxWidth().height(360.dp).background(Brush.verticalGradient(listOf(Color(0x44090B10), Ink))))
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 48.dp, end = 45.dp, top = 35.dp, bottom = 48.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("DETAILS", color = Brass, fontSize = 10.sp, letterSpacing = 2.4.sp)
+                Spacer(Modifier.weight(1f))
+                ActionChip("CLOSE", onClick = vm::closeDetails)
+            }
+            Spacer(Modifier.height(24.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                Box(Modifier.width(170.dp).height(246.dp).clip(RoundedCornerShape(14.dp)).background(Panel)) {
+                    item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, modifier = Modifier.fillMaxSize()) }
+                }
+                Spacer(Modifier.width(26.dp))
+                Column(Modifier.weight(1f).padding(top = 8.dp)) {
+                    Text(item.title, color = Paper, fontSize = 33.sp, lineHeight = 38.sp, fontWeight = FontWeight.Light, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    item.originalTitle?.takeIf { it != item.title }?.let { Text(it, color = Muted, fontSize = 14.sp, modifier = Modifier.padding(top = 5.dp)) }
+                    Spacer(Modifier.height(9.dp))
+                    Text(listOfNotNull(item.year, item.mediaType.uppercase(), detail.details?.runtime?.let { "$it min" }, item.rating?.let { "★ ${"%.1f".format(it)} TMDB" }).joinToString("   ·   "), color = Brass, fontSize = 12.sp)
+                    if (detail.details?.genres?.isNotEmpty() == true) {
+                        Spacer(Modifier.height(7.dp)); Text(detail.details.genres.joinToString("  ·  ") { it.name }, color = Muted, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(13.dp))
+                    Text(item.overview?.ifBlank { "No synopsis available." } ?: "No synopsis available.", color = Color(0xFFD1D3D7), fontSize = 14.sp, lineHeight = 22.sp, maxLines = 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 720.dp))
+                    Spacer(Modifier.height(18.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ActionChip(if (library.any { it.key == item.libraryKey() }) "REMOVE FROM LIBRARY" else "ADD TO LIBRARY", onClick = { vm.toggleLibrary(item) })
+                        Text("TMDB ${item.rating?.let { "%.1f".format(it) } ?: "—"}", color = Muted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterVertically))
+                    }
+                }
+            }
+            Spacer(Modifier.height(25.dp))
+            detail.details?.credits?.cast?.takeIf { it.isNotEmpty() }?.let { cast ->
+                Text("CAST & CREW", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(11.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(cast.take(16), key = { it.id }) { person ->
+                        Column(Modifier.width(91.dp)) {
+                            Box(Modifier.width(82.dp).height(94.dp).clip(RoundedCornerShape(12.dp)).background(PanelRaised)) {
+                                person.profileUrl?.let { AsyncImage(model = it, contentDescription = person.name, modifier = Modifier.fillMaxSize()) }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(person.name, color = Paper, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(person.character ?: "Cast", color = Muted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(15.dp))
+            }
+            detail.details?.crew?.takeIf { it.isNotEmpty() }?.let { crew ->
+                val directors = crew.filter { it.job == "Director" }.take(4)
+                if (directors.isNotEmpty()) Text("Directed by ${directors.joinToString { it.name }}", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(bottom = 14.dp))
+            }
+            if (seasons.isNotEmpty()) {
+                Text("SEASONS & EPISODES", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(9.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(seasons.filter { it.seasonNumber > 0 }, key = { it.id }) { season ->
+                        ActionChip("Season ${season.seasonNumber}", selected = season.seasonNumber == detail.selectedSeason, onClick = { vm.selectSeason(season.seasonNumber) })
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(episodes, key = { it.id }) { episode ->
+                        ActionChip("${episode.episodeNumber}. ${episode.name ?: "Episode"}", selected = episode.episodeNumber == detail.selectedEpisode, onClick = { vm.selectEpisode(episode.episodeNumber) })
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("AVAILABLE PLAYBACK", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(12.dp))
+                if (detail.loading) Text("Checking installed providers…", color = Muted, fontSize = 11.sp)
+            }
+            detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(vertical = 10.dp)) }
+            if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No direct streams returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+                detail.streams.forEach { choice ->
+                    val available = choice.playableUrl != null
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(choice.label, color = Paper, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${choice.providerName} · ${if (available) "Direct stream" else "Unsupported torrent transport"}", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
+                        }
+                        ActionChip(if (available) "PLAY" else "UNSUPPORTED", enabled = available, onClick = { vm.play(choice) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, modifier: Modifier) {
+    val context = LocalContext.current
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 34.dp, vertical = 8.dp)) {
+        Text("Add-ons", color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
+        Spacer(Modifier.height(6.dp))
+        Text("Install Stremio-compatible manifests. Provider URLs are stored encrypted on this device; remote manifest content is treated as untrusted.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.widthIn(max = 850.dp))
+        Spacer(Modifier.height(20.dp))
+        Text("SUGGESTED MANIFESTS", color = Brass, fontSize = 10.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(9.dp))
+        providerPresets.forEach { preset -> PresetRow(preset, state.providerBusy, state.providers.any { it.name.equals(preset.name, true) }, { vm.installPreset(preset) }) }
+        Spacer(Modifier.height(20.dp))
+        Text("ADD A MANIFEST URL", color = Brass, fontSize = 10.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(9.dp))
+        InputField(state.providerUrlDraft, vm::setProviderUrlDraft, "https://…/manifest.json", Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        InputField(state.configureUrlDraft, vm::setConfigureUrlDraft, "Optional add-on configuration page URL", Modifier.fillMaxWidth())
+        Spacer(Modifier.height(10.dp))
+        ActionChip(if (state.providerBusy) "VALIDATING…" else "VALIDATE & INSTALL", enabled = !state.providerBusy, onClick = vm::installProvider)
+        state.providerMessage?.let { StatusLine(it, modifier = Modifier.padding(top = 8.dp), warning = it.contains("failed", true) || it.contains("HTTP", true)) }
+        Spacer(Modifier.height(22.dp))
+        Text("INSTALLED PROVIDERS", color = Brass, fontSize = 10.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(9.dp))
+        if (state.providers.isEmpty()) EmptyPanel("No providers installed", "Choose a suggested manifest above or paste a trusted HTTPS manifest URL.")
+        state.providers.forEach { provider ->
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(13.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(13.dp)).padding(13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(provider.name, color = Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${provider.manifestUrl} · v${provider.version} · ${provider.resources.joinToString()}", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
+                    Text(provider.status, color = if (provider.status == "Manifest OK") Color(0xFF91B99A) else Color(0xFFD59C79), fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
+                }
+                ActionChip(if (provider.enabled) "ON" else "OFF", selected = provider.enabled, onClick = { vm.toggleProvider(provider, !provider.enabled) })
+                Spacer(Modifier.width(7.dp))
+                ActionChip("REFRESH", onClick = { vm.refreshProvider(provider) })
+                provider.configureUrl?.let { configure ->
+                    Spacer(Modifier.width(7.dp))
+                    ActionChip("CONFIGURE", onClick = { openExternal(context, configure) })
+                }
+                Spacer(Modifier.width(7.dp))
+                ActionChip("REMOVE", onClick = { vm.removeProvider(provider) })
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun PresetRow(preset: ProviderPreset, busy: Boolean, installed: Boolean, onInstall: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(bottom = 7.dp).clip(RoundedCornerShape(13.dp)).background(Panel).padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(preset.name, color = Paper, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(preset.note, color = Muted, fontSize = 10.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 3.dp))
+            Text(preset.manifestUrl, color = Color(0xFF6F7A88), fontSize = 9.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+        ActionChip(if (installed) "INSTALLED" else if (busy) "WAIT…" else "INSTALL", enabled = !busy && !installed, selected = installed, onClick = onInstall)
+    }
+}
+
+@Composable
+private fun SettingsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, modifier: Modifier) {
+    val context = LocalContext.current
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 34.dp, vertical = 8.dp)) {
+        Text("Settings", color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
+        Spacer(Modifier.height(20.dp))
+        SectionPanel("TMDB CONNECTION", "TMDB powers the live search, browse catalogs, posters, ratings and details. A Read Access Token is required.") {
+            Text(if (state.tmdbConfigured) "Connected token is encrypted locally." else "No TMDB token configured.", color = if (state.tmdbConfigured) Color(0xFF91B99A) else Muted, fontSize = 12.sp)
+            Spacer(Modifier.height(9.dp))
+            InputField(state.tmdbTokenDraft, vm::setTmdbTokenDraft, "TMDB Read Access Token", Modifier.fillMaxWidth(), password = true)
+            Spacer(Modifier.height(9.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                ActionChip("SAVE TOKEN", onClick = vm::saveTmdbToken)
+                if (state.tmdbConfigured) ActionChip("REMOVE TOKEN", onClick = vm::clearTmdbToken)
+                ActionChip("TMDB API SETTINGS", onClick = { openExternal(context, "https://www.themoviedb.org/settings/api") })
+            }
+            Text(state.tmdbStatus, color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+        Spacer(Modifier.height(12.dp))
+        SectionPanel("PLAYBACK SCOPE", "MiHubX currently sends direct HTTP(S) URLs to Media3. Torrent info hashes and magnet sources are listed as unsupported; codec support depends on the Android TV device.") { }
+        Spacer(Modifier.height(12.dp))
+        SectionPanel("PRIVACY & PROVIDERS", "Add-ons are independent third-party services. When queried, they receive the media identifiers in the request. MiHubX does not forward the TMDB token to add-ons.") { }
+        Spacer(Modifier.height(20.dp))
+        Text("MiHubX · build 0.1.0", color = Color(0xFF66707D), fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun SectionPanel(title: String, description: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(15.dp)).padding(18.dp)) {
+        Text(title, color = Brass, fontSize = 10.sp, letterSpacing = 1.8.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(7.dp))
+        Text(description, color = Muted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.widthIn(max = 820.dp))
+        Spacer(Modifier.height(12.dp))
+        content()
+    }
+}
+
+@Composable
+private fun InputField(
+    value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier,
+    password: Boolean = false, onSearch: (() -> Unit)? = null,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier.clip(shape).background(Panel).border(if (focused) BorderStroke(1.5.dp, Brass) else BorderStroke(1.dp, Line), shape).padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(color = Paper, fontSize = 13.sp),
+            visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(imeAction = if (onSearch != null) ImeAction.Search else ImeAction.Done),
+            keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }, onDone = { onSearch?.invoke() }),
+            modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
+            decorationBox = { inner ->
+                Box {
+                    if (value.isEmpty()) Text(placeholder, color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    inner()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ActionChip(label: String, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "button-focus")
+    Box(
+        Modifier.graphicsLayer(scaleX = scale, scaleY = scale).onFocusChanged { focused = it.isFocused }
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) Brass else if (focused) PanelRaised else Panel)
+            .border(1.dp, if (focused) Brass else if (selected) Brass else Line, RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick).focusable()
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = if (selected) Ink else if (enabled) Paper else Muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .5.sp)
+    }
+}
+
+@Composable
+private fun StatusLine(text: String, modifier: Modifier = Modifier, warning: Boolean = false) {
+    Text(text, color = if (warning) Color(0xFFD7A184) else Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = modifier)
+}
+
+@Composable
+private fun EmptyPanel(title: String, message: String, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(16.dp)).padding(horizontal = 22.dp, vertical = 19.dp)) {
+        Text(title, color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        Text(message, color = Muted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.widthIn(max = 820.dp))
+    }
+}
+
+private fun openExternal(context: android.content.Context, url: String) {
+    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+}
+
+@Composable
+private fun PlayerOverlay(url: String, title: String, subtitles: List<AddonSubtitle>, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val player = remember(context) { ExoPlayer.Builder(context).build() }
+    val subtitleConfigs = remember(subtitles) {
+        subtitles.distinctBy { it.url }.mapNotNull { subtitle ->
+            val uri = subtitle.url.toHttpUrlOrNull() ?: return@mapNotNull null
+            if (!uri.isHttps) return@mapNotNull null
+            val mime = when (uri.encodedPath.substringAfterLast('.', "").lowercase()) {
+                "srt" -> MimeTypes.APPLICATION_SUBRIP
+                "vtt" -> MimeTypes.TEXT_VTT
+                "ass", "ssa" -> MimeTypes.TEXT_SSA
+                "ttml", "xml" -> MimeTypes.APPLICATION_TTML
+                else -> return@mapNotNull null
+            }
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.url))
+                .setMimeType(mime).setLanguage(subtitle.lang).setLabel(subtitle.label ?: subtitle.lang).build()
+        }
+    }
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+    LaunchedEffect(player, url, subtitleConfigs) {
+        player.setMediaItem(MediaItem.Builder().setUri(url).setSubtitleConfigurations(subtitleConfigs).build())
+        player.prepare()
+        player.playWhenReady = true
+    }
+    Box(modifier.background(Color.Black)) {
+        AndroidView(
+            factory = { ctx -> PlayerView(ctx).apply { useController = true; this.player = player; setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING) } },
+            modifier = Modifier.fillMaxSize(),
+            update = { it.player = player },
+        )
+        Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))).padding(horizontal = 28.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            ActionChip("BACK", onClick = onClose)
+            Spacer(Modifier.width(14.dp))
+            Text(title, color = Paper, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

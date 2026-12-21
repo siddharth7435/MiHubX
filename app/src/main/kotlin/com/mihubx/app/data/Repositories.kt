@@ -1,0 +1,309 @@
+package com.mihubx.app.data
+
+import android.content.Context
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.mihubx.protocol.AddonManifest
+import com.mihubx.protocol.AddonStream
+import com.mihubx.protocol.AddonSubtitle
+import com.mihubx.protocol.ManifestParseResult
+import com.mihubx.protocol.ManifestParser
+import com.mihubx.protocol.StremioResponseParser
+import com.mihubx.protocol.StremioRoutes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import retrofit2.Retrofit
+import retrofit2.converter.gson.GsonConverterFactory
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+private const val MAX_RESPONSE_BYTES = 1_500_000L
+
+private val baseHttpClient: OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(12, TimeUnit.SECONDS)
+    .readTimeout(20, TimeUnit.SECONDS)
+    .callTimeout(25, TimeUnit.SECONDS)
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .build()
+
+class ProviderRecord(
+    val providerKey: String,
+    val manifestUrl: String,
+    val configureUrl: String?,
+    val manifest: AddonManifest,
+    val manifestJson: String,
+    val enabled: Boolean,
+    val status: String,
+    val validatedAt: Long,
+)
+
+data class ProviderPreset(
+    val name: String,
+    val manifestUrl: String,
+    val configureUrl: String?,
+    val note: String,
+)
+
+val providerPresets = listOf(
+    ProviderPreset(
+        "Torrentio", "https://torrentio.strem.fun/manifest.json", "https://torrentio.strem.fun/configure",
+        "Stream search for IMDb/Kitsu IDs. Only direct HTTP(S) results play in this MVP.",
+    ),
+    ProviderPreset(
+        "PlavioHD", "https://hd.plavio.site/manifest.json", "https://hd.plavio.site/configure",
+        "Reported live manifest; returns stream/subtitle resources. Availability and returned links may vary.",
+    ),
+    ProviderPreset(
+        "OpenSubtitles v3", "https://opensubtitles-v3.strem.io/manifest.json", null,
+        "Official Stremio-compatible subtitle add-on; does not provide video streams.",
+    ),
+)
+
+class AddonRepository(
+    private val dao: AddonDao,
+    private val secureStore: SecureTokenStore,
+    private val gson: Gson = Gson(),
+    private val http: OkHttpClient = baseHttpClient,
+) {
+    fun observeProviders() = dao.observeAll()
+
+    suspend fun validateAndInstall(urlInput: String, configureUrlInput: String? = null): Result<ProviderRecord> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = canonicalManifestUrl(urlInput)
+            val configureUrl = configureUrlInput?.trim()?.takeIf(String::isNotBlank)?.let(::canonicalHttpsUrl)
+            val raw = getText(url)
+            val manifest = when (val parsed = ManifestParser.parse(raw)) {
+                is ManifestParseResult.Valid -> parsed.manifest
+                is ManifestParseResult.Invalid -> error(parsed.reason)
+            }
+            val key = sha256(url)
+            val previous = dao.find(key)
+            val record = ProviderRecord(key, url, configureUrl, manifest, raw, previous?.enabled ?: true, "Manifest OK", System.currentTimeMillis())
+            dao.upsert(record.toEntity(secureStore, gson))
+            record
+        }
+    }
+
+    suspend fun refresh(provider: AddonEntity): Result<ProviderRecord> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: error("Saved manifest URL cannot be decrypted. Remove and add this provider again.")
+            val raw = getText(url)
+            val manifest = when (val parsed = ManifestParser.parse(raw)) {
+                is ManifestParseResult.Valid -> parsed.manifest
+                is ManifestParseResult.Invalid -> error(parsed.reason)
+            }
+            val configureUrl = provider.configureUrlCipher?.let(secureStore::decryptOrNull)
+            val record = ProviderRecord(provider.providerKey, url, configureUrl, manifest, raw, provider.enabled, "Manifest OK", System.currentTimeMillis())
+            dao.upsert(record.toEntity(secureStore, gson))
+            record
+        }.onFailure { failure ->
+            val updated = provider.copy(status = failure.message?.take(120) ?: "Unavailable", validatedAt = System.currentTimeMillis())
+            dao.upsert(updated)
+        }
+    }
+
+    suspend fun setEnabled(key: String, enabled: Boolean) = dao.setEnabled(key, enabled)
+    suspend fun remove(key: String) = dao.remove(key)
+
+    suspend fun getStreams(provider: AddonEntity, type: String, id: String): List<AddonStream> = withContext(Dispatchers.IO) {
+        val manifest = parseStoredManifest(provider)
+        if (!manifest.supports("stream", type, id)) return@withContext emptyList()
+        val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: return@withContext emptyList()
+        val route = StremioRoutes.resourceUrl(url, "stream", type, id) ?: return@withContext emptyList()
+        StremioResponseParser.streams(getText(route.toString()))
+    }
+
+    suspend fun getMeta(provider: AddonEntity, type: String, id: String): JsonObject? = withContext(Dispatchers.IO) {
+        val manifest = parseStoredManifest(provider)
+        if (!manifest.supports("meta", type, id)) return@withContext null
+        val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: return@withContext null
+        val route = StremioRoutes.resourceUrl(url, "meta", type, id) ?: return@withContext null
+        StremioResponseParser.meta(getText(route.toString()))
+    }
+
+    suspend fun getSubtitles(provider: AddonEntity, type: String, id: String): List<AddonSubtitle> = withContext(Dispatchers.IO) {
+        val manifest = parseStoredManifest(provider)
+        if (!manifest.supports("subtitles", type, id)) return@withContext emptyList()
+        val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: return@withContext emptyList()
+        val route = StremioRoutes.resourceUrl(url, "subtitles", type, id) ?: return@withContext emptyList()
+        StremioResponseParser.subtitles(getText(route.toString()))
+    }
+
+    suspend fun getCatalog(provider: AddonEntity, type: String, catalogId: String): List<JsonObject> = withContext(Dispatchers.IO) {
+        val manifest = parseStoredManifest(provider)
+        if (!manifest.supports("catalog", type)) return@withContext emptyList()
+        val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: return@withContext emptyList()
+        val route = StremioRoutes.catalogUrl(url, type, catalogId, emptyMap()) ?: return@withContext emptyList()
+        StremioResponseParser.metas(getText(route.toString()))
+    }
+
+    fun configureUrl(provider: AddonEntity): String? = provider.configureUrlCipher?.let(secureStore::decryptOrNull)
+
+    private fun parseStoredManifest(provider: AddonEntity): AddonManifest = when (val result = ManifestParser.parse(provider.manifestJson)) {
+        is ManifestParseResult.Valid -> result.manifest
+        is ManifestParseResult.Invalid -> throw IllegalStateException(result.reason)
+    }
+
+    private fun canonicalManifestUrl(input: String): String {
+        val parsed = StremioRoutes.manifestUrl(input) ?: error("Enter a complete HTTPS manifest URL")
+        if (parsed.fragment.isNotEmpty()) error("Manifest URLs must not contain fragments")
+        return parsed.toString()
+    }
+
+    private fun canonicalHttpsUrl(input: String): String {
+        val parsed = StremioRoutes.manifestUrl(input) ?: error("Configure links must use HTTPS")
+        if (parsed.fragment.isNotEmpty()) error("Configure links must not contain fragments")
+        return parsed.toString()
+    }
+
+    private fun getText(url: String): String {
+        val parsed = url.toHttpUrlOrNull() ?: error("Invalid URL")
+        require(parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty()) { "Only HTTPS provider URLs are accepted" }
+        val request = Request.Builder().url(parsed).header("User-Agent", "MiHubX/0.1.0 Android TV").get().build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) error("Provider returned HTTP ${response.code}")
+            val body = response.body ?: error("Provider returned an empty response")
+            if (body.contentLength() > MAX_RESPONSE_BYTES) error("Provider response is too large")
+            val input = body.byteStream()
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8 * 1024)
+            var total = 0L
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                if (total > MAX_RESPONSE_BYTES) error("Provider response is too large")
+                output.write(buffer, 0, count)
+            }
+            return output.toByteArray().toString(Charsets.UTF_8)
+        }
+    }
+
+    private fun ProviderRecord.toEntity(secure: SecureTokenStore, gson: Gson): AddonEntity = AddonEntity(
+        providerKey = providerKey,
+        manifestUrlCipher = secure.encrypt(manifestUrl),
+        configureUrlCipher = configureUrl?.let(secure::encrypt),
+        manifestId = manifest.id,
+        name = manifest.name,
+        description = manifest.description,
+        version = manifest.version,
+        typesJson = gson.toJson(manifest.types),
+        prefixesJson = gson.toJson(manifest.idPrefixes),
+        resourcesJson = gson.toJson(manifest.resources.map { it.name }),
+        catalogsJson = gson.toJson(manifest.catalogs),
+        manifestJson = manifestJson,
+        enabled = enabled,
+        status = status,
+        validatedAt = validatedAt,
+    )
+
+    private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+}
+
+fun AddonEntity.toProviderRecord(secure: SecureTokenStore): ProviderRecord? {
+    val url = secure.decryptOrNull(manifestUrlCipher) ?: return null
+    val manifest = when (val parsed = ManifestParser.parse(manifestJson)) {
+        is ManifestParseResult.Valid -> parsed.manifest
+        is ManifestParseResult.Invalid -> return null
+    }
+    return ProviderRecord(
+        providerKey, url, configureUrlCipher?.let(secure::decryptOrNull), manifest,
+        manifestJson, enabled, status, validatedAt,
+    )
+}
+
+class TmdbRepository(private val api: TmdbApi, private val cacheDao: MetadataCacheDao, private val gson: Gson = Gson()) {
+    suspend fun homeRows(): List<Pair<String, List<TmdbTitle>>> = withContext(Dispatchers.IO) {
+        cacheDao.clearExpired(System.currentTimeMillis())
+        val movies = cachedPage("trending-movies") { api.trendingMovies() }
+        val series = cachedPage("trending-series") { api.trendingSeries() }
+        listOf("Trending Movies" to movies, "Trending Series" to series)
+    }
+
+    suspend fun search(query: String, type: String = "all", page: Int = 1): List<TmdbTitle> = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext emptyList()
+        when (type) {
+            "movie" -> api.searchMovies(q, page).results
+            "tv" -> api.searchSeries(q, page).results
+            else -> api.searchMovies(q, page).results + api.searchSeries(q, page).results
+        }.sortedByDescending { it.rating ?: 0.0 }
+    }
+
+    suspend fun searchPage(query: String, type: String, page: Int): MediaPage = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext MediaPage(emptyList(), page, 1)
+        val response = when (type) {
+            "movie" -> api.searchMovies(q, page)
+            "tv" -> api.searchSeries(q, page)
+            else -> {
+                val movies = api.searchMovies(q, page)
+                val series = api.searchSeries(q, page)
+                TmdbPage(page, (movies.results + series.results).sortedByDescending { it.rating ?: 0.0 }, maxOf(movies.totalPages, series.totalPages), movies.totalResults + series.totalResults)
+            }
+        }
+        MediaPage(mergeMedia(response.results.map(TmdbTitle::toMediaRef)), response.page, response.totalPages.coerceAtLeast(1))
+    }
+
+    suspend fun discover(type: String, page: Int = 1, genreId: Int? = null, year: Int? = null): List<TmdbTitle> = withContext(Dispatchers.IO) {
+        if (type == "tv") api.discoverSeries(page, genreId, year).results else api.discoverMovies(page, genreId, year).results
+    }
+
+    suspend fun discoverPage(type: String, page: Int, genreId: Int?, year: Int?): MediaPage = withContext(Dispatchers.IO) {
+        val response = if (type == "tv") api.discoverSeries(page, genreId, year) else api.discoverMovies(page, genreId, year)
+        MediaPage(mergeMedia(response.results.map(TmdbTitle::toMediaRef)), response.page, response.totalPages.coerceAtLeast(1))
+    }
+
+    suspend fun genres(type: String): List<TmdbGenre> = withContext(Dispatchers.IO) {
+        if (type == "tv") api.tvGenres().genres else api.movieGenres().genres
+    }
+
+    suspend fun episodes(tmdbId: Long, season: Int): List<TmdbEpisode> = withContext(Dispatchers.IO) {
+        api.seasonEpisodes(tmdbId, season).episodes
+    }
+
+    suspend fun details(title: MediaRef): TmdbDetails = withContext(Dispatchers.IO) {
+        val id = title.tmdbId ?: error("This title has no TMDB identifier")
+        val key = "details:${title.mediaType}:$id"
+        val cached = cacheDao.find(key)?.takeIf { it.expiresAt > System.currentTimeMillis() }
+        if (cached != null) return@withContext gson.fromJson(cached.body, TmdbDetails::class.java)
+        val result = if (title.mediaType == "tv") api.seriesDetails(id) else api.movieDetails(id)
+        cacheDao.put(MetadataCacheEntity(key, gson.toJson(result), System.currentTimeMillis() + 12 * 60 * 60 * 1000L))
+        result
+    }
+
+    private suspend fun cachedPage(key: String, load: suspend () -> TmdbPage<TmdbTitle>): List<TmdbTitle> {
+        val cached = cacheDao.find(key)?.takeIf { it.expiresAt > System.currentTimeMillis() }
+        if (cached != null) return gson.fromJson(cached.body, Array<TmdbTitle>::class.java).toList()
+        val results = load().results
+        cacheDao.put(MetadataCacheEntity(key, gson.toJson(results), System.currentTimeMillis() + 60 * 60 * 1000L))
+        return results
+    }
+}
+
+class AppGraph(context: Context) {
+    val secureStore = SecureTokenStore(context)
+    val database = AppDatabase.get(context)
+    val addonRepository = AddonRepository(database.addons(), secureStore)
+    private val tmdbClient = baseHttpClient.newBuilder().addInterceptor { chain ->
+        val token = secureStore.getTmdbToken()
+        val request = chain.request().newBuilder().apply {
+            if (!token.isNullOrBlank()) header("Authorization", "Bearer $token")
+            header("accept", "application/json")
+        }.build()
+        chain.proceed(request)
+    }.build()
+    private val tmdbApi = Retrofit.Builder()
+        .baseUrl("https://api.themoviedb.org/3/")
+        .client(tmdbClient)
+        .addConverterFactory(GsonConverterFactory.create())
+        .build()
+        .create(TmdbApi::class.java)
+    val tmdbRepository = TmdbRepository(tmdbApi, database.metadataCache())
+}
