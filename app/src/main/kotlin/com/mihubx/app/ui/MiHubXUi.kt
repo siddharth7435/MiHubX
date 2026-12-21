@@ -137,6 +137,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 isSeries = state.details?.item?.mediaType == "tv",
                 onClose = viewModel::closePlayer,
                 onNextEpisode = viewModel::playNextEpisode,
+                onPlaybackFailure = viewModel::playbackFailed,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -524,19 +525,25 @@ private fun DetailsOverlay(
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
+                val bestPlayableUrl = detail.streams.firstOrNull { it.playableUrl != null }?.playableUrl
                 detail.streams.forEach { choice ->
                     val available = choice.playableUrl != null
+                    val bestPlayable = available && choice.playableUrl == bestPlayableUrl
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(choice.label, color = Paper, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${choice.providerName} · ${if (available) "Direct HTTPS source" else "Unsupported torrent transport"}", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(choice.label, color = Paper, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                if (bestPlayable) Text("BEST MATCH", color = Ink, fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 7.dp).clip(RoundedCornerShape(6.dp)).background(Brass).padding(horizontal = 7.dp, vertical = 3.dp))
+                            }
+                            Text("${choice.providerName} · ${if (available) "Direct HTTPS candidate" else "Unsupported transport"}", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
+                            Text(choice.advisoryRank.tags.joinToString(" · ") + " · advertised only; unverified", color = Brass.copy(alpha = .9f), fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
                             val advertised = listOfNotNull(choice.stream.name, choice.stream.title, choice.stream.description).distinct().joinToString(" · ").take(220)
-                            if (advertised.isNotBlank()) Text("Provider-advertised (unverified): $advertised", color = Muted.copy(alpha = .78f), fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+                            if (advertised.isNotBlank()) Text("Provider-advertised: $advertised", color = Muted.copy(alpha = .78f), fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
                         }
-                        ActionChip(if (available) "PLAY" else "UNSUPPORTED", enabled = available, onClick = { vm.play(choice) })
+                        ActionChip(if (!available) "UNSUPPORTED" else if (bestPlayable) "PLAY BEST" else "PLAY", enabled = available, onClick = { vm.play(choice) })
                     }
                 }
             }

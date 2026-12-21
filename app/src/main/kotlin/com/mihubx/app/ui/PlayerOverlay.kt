@@ -8,6 +8,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
@@ -26,7 +27,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Forward30
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,13 +52,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -86,6 +106,7 @@ fun PlayerOverlay(
     isSeries: Boolean,
     onClose: () -> Unit,
     onNextEpisode: () -> Unit,
+    onPlaybackFailure: (failedUrl: String, reason: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -158,6 +179,7 @@ fun PlayerOverlay(
     val aspects = listOf(AspectRatioFrameLayout.RESIZE_MODE_FIT to "FIT", AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "ZOOM", AspectRatioFrameLayout.RESIZE_MODE_FILL to "STRETCH")
     val focusRequester = remember { FocusRequester() }
     val compact = LocalConfiguration.current.screenWidthDp < 600
+    val latestPlaybackFailure by rememberUpdatedState(onPlaybackFailure)
 
     DisposableEffect(player, playbackKey) {
         var resumeApplied = savedPosition <= 10_000L
@@ -173,7 +195,11 @@ fun PlayerOverlay(
                 if (state == Player.STATE_ENDED) prefs.edit().remove("position_$playbackKey").apply()
             }
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
-            override fun onPlayerError(exception: PlaybackException) { error = "${exception.errorCodeName}: ${exception.message ?: "Playback failed"}" }
+            override fun onPlayerError(exception: PlaybackException) {
+                val message = "${exception.errorCodeName}: ${exception.message ?: "Playback failed"}"
+                error = message
+                latestPlaybackFailure(url, message)
+            }
         }
         player.addListener(listener)
         onDispose {
@@ -209,6 +235,16 @@ fun PlayerOverlay(
         }
     }
     LaunchedEffect(player) { runCatching { focusRequester.requestFocus() } }
+    LaunchedEffect(player, url, playerState) {
+        if (playerState == Player.STATE_BUFFERING) {
+            delay(25_000)
+            if (player.playbackState == Player.STATE_BUFFERING) {
+                val message = "Source stayed in buffering for 25 seconds"
+                error = message
+                latestPlaybackFailure(url, message)
+            }
+        }
+    }
     LaunchedEffect(controls, isPlaying, panel) {
         if (controls && isPlaying && panel == null) { delay(6_000); controls = false }
     }
@@ -240,26 +276,26 @@ fun PlayerOverlay(
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 12.dp else 28.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ActionChip("BACK", onClick = onClose)
+                    PlayerIconControl(Icons.Filled.ArrowBack, "BACK", onClose)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(title, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (savedPosition > 10_000L) Text("Resume ${timeText(savedPosition)}", color = PlayerGold, fontSize = 10.sp)
                     }
-                    ActionChip("INFO", onClick = { panel = if (panel == "info") null else "info" })
+                    PlayerIconControl(Icons.Filled.Info, "INFO", onClick = { panel = if (panel == "info") null else "info" })
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom = if (compact) 8.dp else 20.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    ActionChip("−10s", onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) })
-                    Spacer(Modifier.width(12.dp))
-                    ActionChip(if (isPlaying) "PAUSE" else "PLAY", onClick = { if (player.isPlaying) player.pause() else { error = null; player.play() } })
-                    Spacer(Modifier.width(12.dp))
-                    ActionChip("+30s", onClick = { player.seekTo(player.currentPosition + 30_000L) })
+                    PlayerIconControl(Icons.Filled.Replay10, "−10 SEC", onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) })
+                    Spacer(Modifier.width(14.dp))
+                    PlayerIconControl(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (isPlaying) "PAUSE" else "PLAY", prominent = true, onClick = { if (player.isPlaying) player.pause() else { error = null; player.play() } })
+                    Spacer(Modifier.width(14.dp))
+                    PlayerIconControl(Icons.Filled.Forward30, "+30 SEC", onClick = { player.seekTo(player.currentPosition + 30_000L) })
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 10.dp else 28.dp, vertical = 10.dp)) {
                     error?.let { err ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(err, color = Color(0xFFFFB5A8), fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            ActionChip("RETRY", onClick = { error = null; player.prepare(); player.playWhenReady = true })
+                            PlayerIconControl(Icons.Filled.Refresh, "RETRY", onClick = { error = null; player.prepare(); player.playWhenReady = true })
                         }
                     }
                     Slider(
@@ -275,20 +311,20 @@ fun PlayerOverlay(
                         Text(if (duration > 0) timeText(duration) else "LIVE / UNKNOWN", color = Color.White.copy(alpha = .8f), fontSize = 10.sp)
                     }
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ActionChip("AUDIO", onClick = { panel = if (panel == "audio") null else "audio" })
-                        ActionChip("SUBTITLES", onClick = { panel = if (panel == "text") null else "text" })
-                        ActionChip("SYNC ${delayText(delayUs.get())}", onClick = { panel = if (panel == "sync") null else "sync" })
-                        ActionChip("${speed}×", onClick = {
+                        PlayerIconControl(Icons.Filled.GraphicEq, "AUDIO", onClick = { panel = if (panel == "audio") null else "audio" })
+                        PlayerIconControl(Icons.Filled.ClosedCaption, "SUBS", onClick = { panel = if (panel == "text") null else "text" })
+                        PlayerIconControl(Icons.Filled.Sync, "SYNC ${delayText(delayUs.get())}", onClick = { panel = if (panel == "sync") null else "sync" })
+                        PlayerIconControl(Icons.Filled.Speed, "${speed}×", onClick = {
                             val rates = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
                             speed = rates[(rates.indexOf(speed).coerceAtLeast(0) + 1) % rates.size]
                             prefs.edit().putFloat("speed_$playbackKey", speed).apply()
                             player.setPlaybackSpeed(speed)
                         })
-                        ActionChip(aspects[aspect].second, onClick = {
+                        PlayerIconControl(Icons.Filled.AspectRatio, aspects[aspect].second, onClick = {
                             aspect = (aspect + 1) % aspects.size
                             prefs.edit().putInt("aspect_$playbackKey", aspect).apply()
                         })
-                        if (isSeries) ActionChip("NEXT EPISODE", onClick = onNextEpisode)
+                        if (isSeries) PlayerIconControl(Icons.Filled.SkipNext, "NEXT EPISODE", onClick = onNextEpisode)
                     }
                 }
             }
@@ -304,6 +340,42 @@ fun PlayerOverlay(
 }
 
 @Composable
+private fun PlayerIconControl(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    prominent: Boolean = false,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(if (prominent) 18.dp else 12.dp)
+    Column(
+        Modifier.width(if (prominent) 82.dp else 68.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(shape)
+            .background(if (prominent) Color(0xDDFFFFFF) else Color(0x66181D26))
+            .border(1.dp, if (focused) PlayerGold else Color.White.copy(alpha = .24f), shape)
+            .clickable(onClick = onClick).focusable()
+            .padding(horizontal = 6.dp, vertical = if (prominent) 8.dp else 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (prominent) Color(0xFF10131A) else Color.White,
+            modifier = Modifier.size(if (prominent) 31.dp else 21.dp),
+        )
+        Text(
+            text = label,
+            color = if (prominent) Color(0xFF10131A) else Color.White.copy(alpha = .9f),
+            fontSize = if (prominent) 9.sp else 8.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun PlayerOptionsPanel(
     panel: String, tracks: Tracks, player: ExoPlayer, prefs: SharedPreferences, delayUs: AtomicLong,
     playbackKey: String, onClose: () -> Unit, modifier: Modifier,
@@ -313,7 +385,7 @@ private fun PlayerOptionsPanel(
     Column(modifier.heightIn(max = 430.dp).background(PlayerPanel, RoundedCornerShape(18.dp)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(when (panel) { "audio" -> "AUDIO TRACKS"; "text" -> "SUBTITLE TRACKS"; "sync" -> "SUBTITLE SYNC"; else -> "PLAYBACK INFORMATION" }, color = PlayerGold, fontSize = 11.sp)
-            Spacer(Modifier.weight(1f)); ActionChip("CLOSE", onClick = onClose)
+            Spacer(Modifier.weight(1f)); PlayerIconControl(Icons.Filled.Close, "CLOSE", onClick = onClose)
         }
         Spacer(Modifier.height(8.dp))
         when (panel) {

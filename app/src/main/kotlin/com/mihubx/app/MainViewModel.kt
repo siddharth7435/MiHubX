@@ -80,6 +80,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as MiHubXApplication).graph
     private val _state = MutableStateFlow(AppUiState(tmdbConfigured = !graph.secureStore.getTmdbToken().isNullOrBlank()))
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+    private var playbackCandidates: List<StreamChoice> = emptyList()
+    private var playbackCandidateIndex = -1
+    private var playbackAttemptId = 0L
 
     init {
         viewModelScope.launch {
@@ -326,6 +329,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val returned = outcomes.flatMap { (entity, result) -> result.getOrDefault(emptyList()).map { StreamChoice(entity.providerKey, entity.name, it, id!!, protocolType) } }
             val unique = returned.distinctBy { it.playableUrl ?: "${it.providerKey}:${it.stream.infoHash}" }
+                .sortedWith(compareByDescending<StreamChoice> { it.advisoryRank })
             val failures = outcomes.count { it.second.isFailure }
             val playable = unique.count { it.playableUrl != null }
             val diagnostic = when {
@@ -348,8 +352,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun play(choice: StreamChoice) {
-        val url = choice.playableUrl ?: run { _state.update { it.copy(toast = "This add-on returned a non-HTTP/torrent source not supported by the MVP.") }; return }
-        _state.update { it.copy(toast = "Checking installed subtitle providers…") }
+        if (choice.playableUrl == null) {
+            _state.update { it.copy(toast = "This result is not a direct HTTPS source supported by the player.") }
+            return
+        }
+        val ranked = _state.value.details?.streams.orEmpty()
+            .filter { it.playableUrl != null }
+            .sortedWith(compareByDescending<StreamChoice> { it.advisoryRank })
+        playbackCandidates = listOf(choice) + ranked.filter { it.playableUrl != choice.playableUrl }
+        playbackCandidateIndex = 0
+        playbackAttemptId++
+        openPlaybackCandidate(choice, playbackAttemptId)
+    }
+
+    /** Called for an actual Media3 error or a source that remains buffering too long. */
+    fun playbackFailed(failedUrl: String, reason: String) {
+        if (_state.value.playerUrl != failedUrl) return
+        val nextIndex = playbackCandidateIndex + 1
+        val next = playbackCandidates.getOrNull(nextIndex)
+        if (next == null) {
+            val attempted = playbackCandidates.size
+            playbackCandidates = emptyList()
+            playbackCandidateIndex = -1
+            _state.update { it.copy(playerUrl = null, playerSubtitles = emptyList(), toast = "All $attempted ranked direct source(s) failed to open. Last issue: ${reason.take(100)}") }
+            return
+        }
+        playbackCandidateIndex = nextIndex
+        _state.update { it.copy(toast = "Source did not open; trying ${next.providerName} next…") }
+        openPlaybackCandidate(next, playbackAttemptId)
+    }
+
+    private fun openPlaybackCandidate(choice: StreamChoice, attemptId: Long) {
+        val url = choice.playableUrl ?: return
+        _state.update { it.copy(playerUrl = url, playerTitle = choice.label, playerSubtitles = choice.stream.subtitles, toast = "Opening ${choice.providerName} source…") }
         viewModelScope.launch {
             val providers = graph.database.addons().enabled()
             val externalSubs = supervisorScope {
@@ -359,13 +394,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     async<List<AddonSubtitle>> { runCatching { graph.addonRepository.getSubtitles(entity, choice.type, choice.mediaId) }.getOrDefault(emptyList()) }
                 }.awaitAll().flatten()
             }
-            _state.update {
-                it.copy(
-                    playerUrl = url,
-                    playerTitle = choice.label,
-                    playerSubtitles = (choice.stream.subtitles + externalSubs).distinctBy(AddonSubtitle::url),
-                    toast = null,
-                )
+            if (attemptId == playbackAttemptId && _state.value.playerUrl == url) {
+                _state.update { it.copy(playerSubtitles = (choice.stream.subtitles + externalSubs).distinctBy(AddonSubtitle::url), toast = null) }
             }
         }
     }

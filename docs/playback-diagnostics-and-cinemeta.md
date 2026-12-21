@@ -14,7 +14,9 @@ Catalog requests continue to use the catalog identifiers advertised by each inst
 
 ## UI and safety
 
-The details screen's playback area is now a distinct, high-contrast source panel showing result and direct-URL counts, an explanation of provider capability/verification boundaries, and actionable diagnostics. Provider-advertised labels/descriptions remain explicitly marked unverified. The MVP offers only direct HTTPS URLs to Media3; it does not retrieve torrents or bypass DRM.
+The details screen's playback area is a distinct, high-contrast source panel showing result and direct-URL counts, an explanation of provider capability/verification boundaries, and actionable diagnostics. Provider-advertised labels/descriptions remain explicitly marked unverified. The MVP offers only direct HTTPS URLs to Media3; it does not retrieve torrents or bypass DRM.
+
+The player controls use icon-led, D-pad-focusable buttons with text labels for accessibility. Stream candidates are ranked using only provider-advertised `name`, `title`, and `description` fields: advertised video resolution first, then advertised audio format, language hints (Hindi, then English, then original/multi/other), and finally provider preference (PlavioHD before Torrentio). URLs and filenames are never used to infer quality. The top-ranked direct HTTPS candidate is presented as the best match; these tags are recommendations, not verified media properties. Media3-reported tracks after opening are the only observed format evidence. If Media3 reports a playback error or a source remains buffering for 25 seconds, MiHubX attempts the next ranked direct source and returns to the source list with an error if all attempts fail. This is runtime failover, not pre-validation or a guarantee that every bad source will be detected.
 
 ## Verification status
 

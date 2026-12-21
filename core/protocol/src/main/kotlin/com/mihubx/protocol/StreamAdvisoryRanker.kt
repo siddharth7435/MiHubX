@@ -1,0 +1,62 @@
+package com.mihubx.protocol
+
+/**
+ * Ranks provider-advertised stream metadata for a first playback attempt.
+ * It deliberately never inspects URLs or filenames. All parsed attributes are advisory
+ * and must be verified by Media3 after the source is opened.
+ */
+data class StreamAdvisoryRank(
+    val resolution: Int,
+    val audio: Int,
+    val language: Int,
+    val provider: Int,
+    val tags: List<String>,
+) : Comparable<StreamAdvisoryRank> {
+    override fun compareTo(other: StreamAdvisoryRank): Int =
+        compareValuesBy(this, other, StreamAdvisoryRank::resolution, StreamAdvisoryRank::audio, StreamAdvisoryRank::language, StreamAdvisoryRank::provider)
+}
+
+object StreamAdvisoryRanker {
+    fun rank(stream: AddonStream, providerName: String): StreamAdvisoryRank {
+        // Only human-facing manifest fields are considered; no URL path or inferred file metadata.
+        val advertised = listOfNotNull(stream.name, stream.title, stream.description).joinToString(" ")
+        val text = advertised.lowercase()
+        val resolution = when {
+            Regex("(?<!\\d)(2160\\s*p|4k|uhd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 6
+            Regex("(?<!\\d)(1440\\s*p|2k)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 5
+            Regex("(?<!\\d)(1080\\s*p|fhd|full\\s*hd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 4
+            Regex("(?<!\\d)(720\\s*p|hd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 3
+            Regex("(?<!\\d)(576\\s*p|480\\s*p|sd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 2
+            else -> 0
+        }
+        val audio = when {
+            Regex("\\batmos\\b|dolby\\s*atmos", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 5
+            Regex("\\b7\\s*[.]?1\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 4
+            Regex("\\b5\\s*[.]?1\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 3
+            Regex("\\bstereo\\b|\\b2\\s*[.]?0\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 2
+            else -> 0
+        }
+        val language = when {
+            Regex("\\bhindi\\b|\\bhin\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 3
+            Regex("\\benglish\\b|\\beng\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 2
+            Regex("\\boriginal\\b|\\b(multi|dual)[ -]?audio\\b|\\b(french|spanish|tamil|telugu|bengali|arabic|japanese|korean|german|italian|russian|chinese|portuguese|turkish|thai|malayalam|marathi|punjabi)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 1
+            else -> 0
+        }
+        val provider = when {
+            providerName.contains("plavio", ignoreCase = true) -> 2
+            providerName.contains("torrentio", ignoreCase = true) -> 1
+            else -> 0
+        }
+        val tags = buildList {
+            add(when (resolution) { 6 -> "Advertised 4K/2160p"; 5 -> "Advertised 1440p/2K"; 4 -> "Advertised 1080p"; 3 -> "Advertised 720p"; 2 -> "Advertised SD"; else -> "Resolution not specified" })
+            add(when (audio) { 5 -> "Advertised Atmos"; 4 -> "Advertised 7.1"; 3 -> "Advertised 5.1"; 2 -> "Advertised stereo"; else -> "Audio format not specified" })
+            when {
+                language == 3 -> add("Hindi listed")
+                language == 2 -> add("English listed")
+                language == 1 && Regex("\\boriginal\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> add("Original audio listed")
+                language == 1 -> add("Other or multiple languages listed")
+            }
+        }
+        return StreamAdvisoryRank(resolution, audio, language, provider, tags)
+    }
+}

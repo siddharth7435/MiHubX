@@ -3,6 +3,9 @@ package com.mihubx.app.data
 import com.google.gson.JsonObject
 import com.mihubx.protocol.AddonStream
 import com.mihubx.protocol.AddonSubtitle
+import com.mihubx.protocol.StreamAdvisoryRank
+import com.mihubx.protocol.StreamAdvisoryRanker
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @JvmInline value class ScreenId(val value: String)
 
@@ -37,7 +40,10 @@ data class StreamChoice(
     val mediaId: String,
     val type: String,
 ) {
-    val playableUrl: String? get() = stream.url?.takeIf { it.startsWith("https://", ignoreCase = true) }
+    val playableUrl: String? get() = stream.url?.trim()?.toHttpUrlOrNull()
+        ?.takeIf { it.isHttps && it.host.isNotBlank() && it.username.isEmpty() && it.password.isEmpty() }
+        ?.toString()
+    val advisoryRank: StreamAdvisoryRank get() = StreamAdvisoryRanker.rank(stream, providerName)
     val label: String get() = stream.name?.takeIf(String::isNotBlank)
         ?: stream.title?.lineSequence()?.firstOrNull()?.take(120)
         ?: providerName
