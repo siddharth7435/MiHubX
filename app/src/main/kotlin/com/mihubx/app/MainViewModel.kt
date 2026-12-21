@@ -130,7 +130,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     providerMessage = if (failed.isEmpty()) {
                         "Suggested add-ons installed and enabled: ${installed.joinToString()}."
                     } else {
-                        "Installed ${installed.size}/${results.size} suggested add-ons. Could not install ${failed.joinToString()}; retry from Add-ons when online.",
+                        "Installed ${installed.size}/${results.size} suggested add-ons. Could not install ${failed.joinToString()}; retry from Add-ons when online."
                     },
                 )
             }
