@@ -72,6 +72,7 @@ import com.mihubx.app.data.ProviderPreset
 import com.mihubx.app.data.StreamChoice
 import com.mihubx.app.data.providerPresets
 import com.mihubx.app.data.libraryKey
+import com.mihubx.app.data.toMediaRef
 import com.mihubx.protocol.AddonSubtitle
 import androidx.compose.ui.text.input.VisualTransformation
 
@@ -398,7 +399,7 @@ private fun DetailsOverlay(
                 }
                 Spacer(Modifier.height(15.dp))
             }
-            detail.details?.crew?.takeIf { it.isNotEmpty() }?.let { crew ->
+            detail.details?.credits?.crew?.takeIf { it.isNotEmpty() }?.let { crew ->
                 val directors = crew.filter { it.job == "Director" }.take(4)
                 if (directors.isNotEmpty()) Text("Directed by ${directors.joinToString { it.name }}", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(bottom = 14.dp))
             }

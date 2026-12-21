@@ -375,7 +375,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update { it.copy(providerBusy = false, providerMessage = "${record.manifest.name} installed · ${record.manifest.resources.joinToString { r -> r.name }}", providerUrlDraft = "", configureUrlDraft = "") }
                     loadProviderCatalogs()
                 }
-                .onFailure { _state.update { it.copy(providerBusy = false, providerMessage = it.message?.take(180) ?: "Could not validate manifest") } }
+                .onFailure { error -> _state.update { it.copy(providerBusy = false, providerMessage = error.message?.take(180) ?: "Could not validate manifest") } }
         }
     }
 
@@ -384,7 +384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             graph.addonRepository.validateAndInstall(preset.manifestUrl, preset.configureUrl)
                 .onSuccess { record -> _state.update { it.copy(providerBusy = false, providerMessage = "${record.manifest.name} installed and ready.") } }
-                .onFailure { _state.update { it.copy(providerBusy = false, providerMessage = "${preset.name}: ${it.message?.take(150) ?: "unavailable"}") } }
+                .onFailure { error -> _state.update { it.copy(providerBusy = false, providerMessage = "${preset.name}: ${error.message?.take(150) ?: "unavailable"}") } }
         }
     }
 
@@ -403,7 +403,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(providerMessage = "Refreshing ${provider.name}…") }
         graph.addonRepository.refresh(entity)
             .onSuccess { _state.update { it.copy(providerMessage = "${provider.name} manifest refreshed.") } }
-            .onFailure { _state.update { it.copy(providerMessage = "${provider.name}: ${it.message?.take(150) ?: "unavailable"}") } }
+            .onFailure { error -> _state.update { it.copy(providerMessage = "${provider.name}: ${error.message?.take(150) ?: "unavailable"}") } }
     }
 
     fun statusMessage(message: String?) = _state.update { it.copy(toast = message) }

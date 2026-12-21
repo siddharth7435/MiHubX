@@ -151,13 +151,13 @@ class AddonRepository(
 
     private fun canonicalManifestUrl(input: String): String {
         val parsed = StremioRoutes.manifestUrl(input) ?: error("Enter a complete HTTPS manifest URL")
-        if (parsed.fragment.isNotEmpty()) error("Manifest URLs must not contain fragments")
+        if (!parsed.fragment.isNullOrEmpty()) error("Manifest URLs must not contain fragments")
         return parsed.toString()
     }
 
     private fun canonicalHttpsUrl(input: String): String {
         val parsed = StremioRoutes.manifestUrl(input) ?: error("Configure links must use HTTPS")
-        if (parsed.fragment.isNotEmpty()) error("Configure links must not contain fragments")
+        if (!parsed.fragment.isNullOrEmpty()) error("Configure links must not contain fragments")
         return parsed.toString()
     }
 
