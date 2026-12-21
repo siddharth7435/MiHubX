@@ -24,17 +24,16 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Inspect preinstalled Android SDK
-        run: |
-          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
-          command -v sdkmanager
-          ls -1 "$ANDROID_HOME/platforms" | tail -10 || true
-          ls -1 "$ANDROID_HOME/build-tools" | tail -10 || true
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Accept Android SDK licenses and install build tools
         run: |
+          set +o pipefail
           yes | sdkmanager --licenses
+          set -o pipefail
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Run protocol tests, lint and build debug APK
