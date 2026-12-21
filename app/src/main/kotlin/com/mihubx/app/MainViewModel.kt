@@ -12,7 +12,6 @@ import com.mihubx.app.data.LibraryEntity
 import com.mihubx.app.data.MediaRef
 import com.mihubx.app.data.ProviderPreset
 import com.mihubx.app.data.StreamChoice
-import com.mihubx.app.data.providerPresets
 import com.mihubx.app.data.TmdbDetails
 import com.mihubx.app.data.TmdbTitle
 import com.mihubx.app.data.UiProvider
@@ -110,32 +109,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { s -> s.copy(library = entries.map { it.toMediaRef() }) }
             }
         }
-        preinstallSuggestedAddons()
         if (_state.value.tmdbConfigured) loadHome()
-    }
-
-    private fun preinstallSuggestedAddons() {
-        val preferences = getApplication<Application>().getSharedPreferences("mihubx_setup", 0)
-        if (preferences.getBoolean("suggested_addons_installed", false)) return
-        viewModelScope.launch {
-            _state.update { it.copy(providerBusy = true, providerMessage = "Installing the suggested add-ons…") }
-            val results = providerPresets.map { preset ->
-                preset.name to graph.addonRepository.validateAndInstall(preset.manifestUrl, preset.configureUrl)
-            }
-            val installed = results.filter { it.second.isSuccess }.map { it.first }
-            val failed = results.filter { it.second.isFailure }.map { it.first }
-            if (failed.isEmpty()) preferences.edit().putBoolean("suggested_addons_installed", true).apply()
-            _state.update { current ->
-                current.copy(
-                    providerBusy = false,
-                    providerMessage = if (failed.isEmpty()) {
-                        "Suggested add-ons installed and enabled: ${installed.joinToString()}."
-                    } else {
-                        "Installed ${installed.size}/${results.size} suggested add-ons. Could not install ${failed.joinToString()}; retry from Add-ons when online."
-                    },
-                )
-            }
-        }
     }
 
     fun navigate(tab: MainTab) {

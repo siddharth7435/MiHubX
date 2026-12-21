@@ -145,12 +145,12 @@ fun PlayerOverlay(
     val savedSpeed = remember(playbackKey) { prefs.getFloat("speed_$playbackKey", 1f) }
     val targetBufferBytes = remember(context) {
         val heapClassMb = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.memoryClass ?: 256
-        (heapClassMb.toLong() * 1024L * 1024L / 10L).coerceIn(16L * 1024L * 1024L, 48L * 1024L * 1024L).toInt()
+        (heapClassMb.toLong() * 1024L * 1024L * 15L / 100L).coerceIn(24L * 1024L * 1024L, 96L * 1024L * 1024L).toInt()
     }
     val loadControl = remember(targetBufferBytes) {
         // Give low-memory TV boxes useful headroom without allowing the compressed queue to grow unchecked.
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 60_000, 2_500, 6_000)
+            .setBufferDurationsMs(20_000, 90_000, 2_500, 8_000)
             .setTargetBufferBytes(targetBufferBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
