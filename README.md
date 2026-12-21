@@ -17,9 +17,13 @@ Install the resulting APK on an Android phone or Android TV emulator/device with
 - `:app` — Compose for TV screens, ViewModel, TMDB/Room data layer and Media3 playback.
 - `:core:protocol` — platform-independent Stremio manifest parser, capability checks, resource route builder and response models.
 
+## Mark III player
+
+The fullscreen Media3 player provides transport/seek controls, audio and subtitle track selection, subtitle delay, playback speed, aspect-ratio modes, resume position, next-episode handling, buffering/error recovery, and a track-information panel that separates add-on-advertised claims from player-reported formats. OpenSubtitles-compatible resources are queried for the selected movie/episode when playback starts. See the [Mark III player QA report](docs/mark-iii-player-qa-report.md) for verified checks and explicit runtime-test gaps.
+
 ## Current limitations
 
-- GitHub Actions has successfully run protocol tests, Android lint, and assembled/published a debug APK. The sandbox itself has no local JDK/Android SDK, and phone/emulator/physical TV runtime testing has not yet been performed.
+- GitHub Actions has passed protocol tests, Android lint, Android test-source compilation, and debug APK packaging. Hosted Android emulator attempts timed out before boot, so navigation instrumentation and physical phone/TV playback are not runtime-verified.
 - TMDB requires a user-provided Read Access Token. Since a token in a client app is extractable, this is suitable for development/personal use and must be reviewed before public distribution.
 - Direct HTTPS streams are supported; torrent `infoHash`/magnet playback is intentionally not implemented.
 - Add-on configuration opens the supplied/provider configure page in an external browser. Generic dynamic form generation for arbitrary Stremio `config` schemas is not implemented.
