@@ -543,6 +543,7 @@ private fun DetailsOverlay(
         }
     }
 }
+}
 
 @Composable
 private fun DetailsMetadata(item: MediaRef, detail: com.mihubx.app.data.DetailState, library: List<MediaRef>, vm: MainViewModel, modifier: Modifier) {
