@@ -295,7 +295,7 @@ fun PlayerOverlay(
             ) {
                 CircularProgressIndicator(Modifier.size(38.dp), color = PlayerGold, strokeWidth = 3.dp)
                 Spacer(Modifier.height(10.dp))
-                Text("BUFFERING · ${((bufferedPosition - position).coerceAtLeast(0L) / 1000L)}s READY", color = Color.White, fontSize = 10.sp, letterSpacing = 1.sp)
+                Text("BUFFERING · ${((bufferedPosition - position).coerceAtLeast(0L) / 1000L)}s BUFFERED", color = Color.White, fontSize = 10.sp, letterSpacing = 1.sp)
             }
         }
 
@@ -508,7 +508,10 @@ private fun formatInfo(format: Format): String {
         val layout = when (format.channelCount) { 1 -> "mono"; 2 -> "stereo"; 6 -> "5.1"; 8 -> "7.1"; else -> "${format.channelCount} channels" }
         listOfNotNull(layout, format.sampleRate.takeIf { it > 0 }?.let { "$it Hz" }).joinToString(" · ")
     } else null
-    return listOfNotNull(resolution, hdr, audio, format.sampleMimeType?.let { "sample $it" }, format.codecs?.let { "codec $it" }, format.containerMimeType?.let { "container $it" }, format.averageBitrate.takeIf { it > 0 }?.let { "${it / 1000} kb/s" }).joinToString(" · ").ifBlank { "No detailed format information reported" }
+    val atmos = if (format.codecs?.contains("joc", ignoreCase = true) == true ||
+        format.codecs?.contains("atmos", ignoreCase = true) == true || format.sampleMimeType == "audio/eac3-joc"
+    ) "Atmos explicitly reported" else null
+    return listOfNotNull(resolution, hdr, audio, atmos, format.sampleMimeType?.let { "sample $it" }, format.codecs?.let { "codec $it" }, format.containerMimeType?.let { "container $it" }, format.averageBitrate.takeIf { it > 0 }?.let { "${it / 1000} kb/s" }).joinToString(" · ").ifBlank { "No detailed format information reported" }
 }
 
 private fun trackType(type: Int) = when (type) { C.TRACK_TYPE_VIDEO -> "VIDEO"; C.TRACK_TYPE_AUDIO -> "AUDIO"; C.TRACK_TYPE_TEXT -> "SUBTITLE"; else -> "TRACK" }
