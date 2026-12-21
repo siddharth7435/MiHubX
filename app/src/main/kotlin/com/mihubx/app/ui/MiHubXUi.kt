@@ -74,6 +74,7 @@ import com.mihubx.app.data.providerPresets
 import com.mihubx.app.data.libraryKey
 import com.mihubx.app.data.toMediaRef
 import com.mihubx.protocol.AddonSubtitle
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import androidx.compose.ui.text.input.VisualTransformation
 
 private val Ink = Color(0xFF090B10)
