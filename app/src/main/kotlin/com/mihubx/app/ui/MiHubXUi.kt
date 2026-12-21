@@ -249,7 +249,7 @@ private fun HomeScreen(
                     Text(if (!configured) "Connect your TMDB account token and add trusted Stremio manifest URLs to build a live catalog." else "Your live catalog is being gathered from TMDB and installed add-ons." , color = Muted, fontSize = 14.sp, lineHeight = 21.sp)
                     Spacer(Modifier.height(18.dp))
                     if (!configured) ActionChip("SET UP TMDB IN SETTINGS", onClick = { vm.navigate(MainTab.Settings) })
-                    else ActionChip("REFRESH CATALOG", onClick = vm::loadHome)
+                    else ActionChip("REFRESH CATALOG", onClick = vm::refreshHomeCatalog)
                 }
             }
         }

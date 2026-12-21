@@ -101,7 +101,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 _state.update { it.copy(providers = providers) }
-                if (_state.value.tab == MainTab.Home) loadProviderCatalogs()
             }
         }
         viewModelScope.launch {
@@ -159,11 +158,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { graph.tmdbRepository.homeRows() }
                     .onSuccess { sections ->
                         _state.update { it.copy(homeSections = sections.map { (title, items) -> HomeSection(title, items.map(TmdbTitle::toMediaRef)) }, homeLoading = false, homeError = null) }
-                        loadProviderCatalogs()
                     }
                     .onFailure { error -> _state.update { it.copy(homeLoading = false, homeError = error.message?.take(180) ?: "TMDB request failed") } }
             }
-        } else loadProviderCatalogs()
+        }
+    }
+
+    fun refreshHomeCatalog() {
+        loadHome()
+        loadProviderCatalogs()
     }
 
     private fun loadProviderCatalogs() {
