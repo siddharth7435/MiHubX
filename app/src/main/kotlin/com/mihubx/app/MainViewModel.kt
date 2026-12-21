@@ -140,7 +140,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     loadHome()
                     loadBrowse("movie")
                 }
-                .onFailure { _state.update { it.copy(tmdbStatus = "Could not securely save token: ${it.message}") } }
+                .onFailure { error -> _state.update { it.copy(tmdbStatus = "Could not securely save token: ${error.message}") } }
         }
     }
 
@@ -160,7 +160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _state.update { it.copy(homeSections = sections.map { (title, items) -> HomeSection(title, items.map(TmdbTitle::toMediaRef)) }, homeLoading = false, homeError = null) }
                         loadProviderCatalogs()
                     }
-                    .onFailure { _state.update { it.copy(homeLoading = false, homeError = it.message?.take(180) ?: "TMDB request failed") } }
+                    .onFailure { error -> _state.update { it.copy(homeLoading = false, homeError = error.message?.take(180) ?: "TMDB request failed") } }
             }
         } else loadProviderCatalogs()
     }
@@ -208,7 +208,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val combined = if (append) mergeMedia(state.browse.items + result.items) else result.items
                         state.copy(browse = BrowsePageState(combined, result.page, result.totalPages, false, null, state.genres.getOrNull(state.genreIndex)?.id, state.yearFilter.toIntOrNull()))
                     }
-                }.onFailure { _state.update { it.copy(browse = it.browse.copy(loading = false, error = it.message?.take(160) ?: "Catalog request failed")) } }
+                }.onFailure { error -> _state.update { it.copy(browse = it.browse.copy(loading = false, error = error.message?.take(160) ?: "Catalog request failed")) } }
                 if (_state.value.genresForType != type) loadGenres(type)
             }
         } else {
@@ -250,7 +250,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             state.copy(searchBusy = false, searchResults = BrowsePageState(items, result.page, result.totalPages, false))
                         }
                     }
-                    .onFailure { _state.update { it.copy(searchBusy = false, searchResults = it.searchResults.copy(error = it.message?.take(160) ?: "Search failed")) } }
+                    .onFailure { error -> _state.update { it.copy(searchBusy = false, searchResults = it.searchResults.copy(error = error.message?.take(160) ?: "Search failed")) } }
             }
         } else _state.update { it.copy(searchResults = BrowsePageState(error = "Add a TMDB Read Access Token in Settings to search.")) }
     }
@@ -340,7 +340,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 providers.mapNotNull { entity ->
                     val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest ?: return@mapNotNull null
                     if (!manifest.supports("subtitles", choice.type, choice.mediaId)) return@mapNotNull null
-                    async { runCatching { graph.addonRepository.getSubtitles(entity, choice.type, choice.mediaId) }.getOrDefault(emptyList()) }
+                    async<List<AddonSubtitle>> { runCatching { graph.addonRepository.getSubtitles(entity, choice.type, choice.mediaId) }.getOrDefault(emptyList()) }
                 }.awaitAll().flatten()
             }
             val current = _state.value.playerSubtitles
