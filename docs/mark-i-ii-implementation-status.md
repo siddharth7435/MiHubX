@@ -19,20 +19,12 @@
 
 ## Current build/test outcome
 
-`./gradlew :app:assembleDebug` was attempted on this runner and failed immediately because `JAVA_HOME` is unset and no `java` executable is installed. The Android SDK is also absent. Therefore:
+A GitHub Actions build completed successfully (run `50745818796`): `:core:protocol:test`, `:app:lintDebug`, and `:app:assembleDebug` all passed on JDK 17 with Android SDK 35. The installable debug APK was published as a GitHub Release asset:
 
-- No APK was produced.
-- Gradle could not configure or resolve Android dependencies.
-- Unit tests, lint, UI/instrumentation tests, emulator tests and physical TV playback were not run.
-- The code is implemented as a source-level vertical slice, but cannot yet be called build-verified or device-verified.
+- Download: https://github.com/siddharth7435/MiHubX/releases/latest/download/app-debug.apk
+- Build artifact size at publication: 15,178,272 bytes.
 
-The first required verification step is to install JDK 17 and Android SDK Platform/Build Tools 35 (and accept SDK licenses), then run:
-
-```bash
-./gradlew :core:protocol:test :app:assembleDebug :app:lintDebug
-```
-
-Resolve any compiler/Gradle issues surfaced there before device testing.
+The local sandbox still has no JDK or Android SDK, so Gradle cannot be run locally. Compilation, protocol tests, lint, and APK packaging are CI-verified; UI/instrumentation tests, emulator tests, and physical TV playback are not. No hardware/device validation is claimed.
 
 ## Known functional limitations
 
