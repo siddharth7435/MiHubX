@@ -509,14 +509,21 @@ private fun DetailsOverlay(
                 }
                 Spacer(Modifier.height(18.dp))
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("AVAILABLE PLAYBACK", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(12.dp))
-                if (detail.loading) Text("Checking installed providers…", color = Muted, fontSize = 11.sp)
-            }
-            detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(vertical = 10.dp)) }
-            if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No direct streams returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 10.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel.copy(alpha = .94f))
+                    .border(1.dp, Line, RoundedCornerShape(18.dp)).padding(if (compact) 14.dp else 20.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("PLAYBACK SOURCES", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .7.sp)
+                        Text("${detail.streams.size} result${if (detail.streams.size == 1) "" else "s"} · ${detail.streams.count { it.playableUrl != null }} direct HTTP(S)", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+                    }
+                    if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+                }
+                Text("Sources depend on your enabled add-ons and the IDs they support. Provider labels and descriptions are unverified; only direct HTTP(S) URLs are offered to the player.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
+                if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
                 detail.streams.forEach { choice ->
                     val available = choice.playableUrl != null
                     Row(

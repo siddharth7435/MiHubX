@@ -310,23 +310,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(details = it.details?.copy(loading = true, error = null, streams = emptyList())) }
         viewModelScope.launch {
             val providers = graph.database.addons().enabled()
-            val streamResults = supervisorScope {
-                providers.mapNotNull { entity ->
-                    val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest ?: return@mapNotNull null
-                    val base = details?.imdb ?: item.imdbId ?: item.tmdbId?.let { "tmdb:$it" } ?: item.key.substringAfterLast(':').takeIf(String::isNotBlank)
-                        ?: return@mapNotNull null
-                    val protocolType = stremioType(item.mediaType)
-                    val id = if (item.mediaType == "tv") "$base:$season:$episode" else base
-                    if (!manifest.supports("stream", protocolType, id)) return@mapNotNull null
-                    async {
-                        runCatching { graph.addonRepository.getStreams(entity, protocolType, id) }
-                            .getOrDefault(emptyList())
-                            .map { StreamChoice(entity.providerKey, entity.name, it, id, protocolType) }
-                    }
-                }.awaitAll().flatten()
+            val base = details?.imdb ?: item.imdbId ?: item.tmdbId?.let { "tmdb:$it" }
+                ?: item.key.substringAfterLast(':').takeIf(String::isNotBlank)
+            val protocolType = stremioType(item.mediaType)
+            val id = base?.let { if (item.mediaType == "tv") "$it:$season:$episode" else it }
+            val compatible = if (id == null) emptyList() else providers.mapNotNull { entity ->
+                val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest ?: return@mapNotNull null
+                if (!manifest.supports("stream", protocolType, id)) return@mapNotNull null
+                entity
             }
-            val unique = streamResults.distinctBy { it.playableUrl ?: "${it.providerKey}:${it.stream.infoHash}" }
-            _state.update { state -> state.copy(details = state.details?.copy(streams = unique, loading = false, error = if (unique.isEmpty()) "No compatible direct streams returned. Torrent-only results are not playable in this MVP." else null)) }
+            val outcomes = supervisorScope {
+                compatible.map { entity -> async {
+                    entity to runCatching { graph.addonRepository.getStreams(entity, protocolType, id!!) }
+                } }.awaitAll()
+            }
+            val returned = outcomes.flatMap { (entity, result) -> result.getOrDefault(emptyList()).map { StreamChoice(entity.providerKey, entity.name, it, id!!, protocolType) } }
+            val unique = returned.distinctBy { it.playableUrl ?: "${it.providerKey}:${it.stream.infoHash}" }
+            val failures = outcomes.count { it.second.isFailure }
+            val playable = unique.count { it.playableUrl != null }
+            val diagnostic = when {
+                providers.isEmpty() -> "No add-ons are enabled. Install and enable a provider that advertises the stream resource."
+                id == null -> "No usable content ID is available for stream lookup. Add an IMDb ID or select an item with a supported provider ID."
+                compatible.isEmpty() -> "${providers.size} enabled add-on(s), but none advertises stream support for $protocolType IDs like ${id.take(40)}. Cinemeta is metadata/catalog only; add a compatible stream provider."
+                failures == compatible.size -> "All $failures compatible provider request(s) failed. Check provider configuration, network access, and manifest status, then refresh."
+                failures > 0 && unique.isEmpty() -> "$failures of ${compatible.size} compatible provider request(s) failed; the others returned no streams. Check provider status/configuration."
+                unique.isEmpty() -> "${compatible.size} compatible provider(s) responded with no stream results for this title/episode."
+                playable == 0 -> "${unique.size} stream result(s) were returned, but none is a supported direct HTTP(S) source. Torrent-only results are not playable in this MVP."
+                else -> null
+            }
+            _state.update { state -> state.copy(details = state.details?.copy(streams = unique, loading = false, error = diagnostic)) }
             if (autoPlay) {
                 val nextChoice = unique.firstOrNull { it.playableUrl != null }
                 if (nextChoice != null) play(nextChoice)

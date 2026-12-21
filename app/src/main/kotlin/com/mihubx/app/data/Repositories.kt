@@ -51,6 +51,10 @@ data class ProviderPreset(
 
 val providerPresets = listOf(
     ProviderPreset(
+        "Cinemeta", "https://v3-cinemeta.strem.io/manifest.json", null,
+        "Official metadata and catalog source for movies/series. Does not provide streams; install for discovery, not playback.",
+    ),
+    ProviderPreset(
         "Torrentio", "https://torrentio.strem.fun/manifest.json", "https://torrentio.strem.fun/configure",
         "Stream search for IMDb/Kitsu IDs. Only direct HTTP(S) results play in this MVP.",
     ),
@@ -134,11 +138,11 @@ class AddonRepository(
         StremioResponseParser.subtitles(getText(route.toString()))
     }
 
-    suspend fun getCatalog(provider: AddonEntity, type: String, catalogId: String): List<JsonObject> = withContext(Dispatchers.IO) {
+    suspend fun getCatalog(provider: AddonEntity, type: String, catalogId: String, extra: Map<String, String> = emptyMap()): List<JsonObject> = withContext(Dispatchers.IO) {
         val manifest = parseStoredManifest(provider)
         if (!manifest.supports("catalog", type)) return@withContext emptyList()
         val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: return@withContext emptyList()
-        val route = StremioRoutes.catalogUrl(url, type, catalogId, emptyMap()) ?: return@withContext emptyList()
+        val route = StremioRoutes.catalogUrl(url, type, catalogId, extra) ?: return@withContext emptyList()
         StremioResponseParser.metas(getText(route.toString()))
     }
 

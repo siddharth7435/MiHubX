@@ -1,8 +1,8 @@
 # MiHubX Mark III — Player and Device QA Report
 
-**Build:** `0.1.0` debug APK, commit `3f3026f`  
-**CI:** [GitHub Actions run 50766640049](https://github.com/siddharth7435/MiHubX/actions/runs/50766640049)  
-**APK:** [Download from GitHub Releases](https://github.com/siddharth7435/MiHubX/releases/download/mihubx-debug-3f3026f/app-debug.apk)  
+**Build:** `0.1.0` debug APK, commit `3f3026f`
+**CI:** [GitHub Actions run 50766640049](https://github.com/siddharth7435/MiHubX/actions/runs/50766640049)
+**APK:** [Download from GitHub Releases](https://github.com/siddharth7435/MiHubX/releases/download/mihubx-debug-3f3026f/app-debug.apk)
 **Artifact size:** 15,244,112 bytes
 
 ## Implemented
