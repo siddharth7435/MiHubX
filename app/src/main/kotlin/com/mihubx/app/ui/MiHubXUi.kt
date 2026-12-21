@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -97,7 +98,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                     Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(state.tab.label.uppercase(), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.8.sp)
+                    Text(state.tab.label.uppercase(), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.8.sp, modifier = Modifier.testTag("screen-heading"))
                     Spacer(Modifier.weight(1f))
                     Text("MIHUBX", color = Brass, fontSize = 11.sp, letterSpacing = 2.4.sp, fontWeight = FontWeight.Bold)
                 }
@@ -114,7 +115,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                         Modifier.fillMaxWidth().height(66.dp).padding(horizontal = 34.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(state.tab.label.uppercase(), color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+                        Text(state.tab.label.uppercase(), color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp, modifier = Modifier.testTag("screen-heading"))
                         Spacer(Modifier.weight(1f))
                         Text("MIHUBX", color = Brass, fontSize = 12.sp, letterSpacing = 3.sp, fontWeight = FontWeight.Bold)
                     }
@@ -148,6 +149,8 @@ fun MiHubXUi(viewModel: MainViewModel) {
     }
 }
 
+private fun navTabTag(tab: MainTab) = "nav-${tab.label.lowercase().replace(' ', '-') }"
+
 @Composable
 private fun NavigationRail(selected: MainTab, onSelect: (MainTab) -> Unit) {
     Column(
@@ -174,7 +177,7 @@ private fun NavigationRail(selected: MainTab, onSelect: (MainTab) -> Unit) {
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (tab == selected) Color(0xFF1D222B) else Color.Transparent)
                     .border(if (focused) BorderStroke(1.dp, Brass.copy(alpha = .9f)) else BorderStroke(1.dp, Color.Transparent), RoundedCornerShape(12.dp))
-                    .clickable { onSelect(tab) }.focusable().padding(horizontal = 12.dp),
+                    .testTag(navTabTag(tab)).clickable { onSelect(tab) }.focusable().padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(tab.icon, color = if (tab == selected || focused) Brass else Muted, fontSize = 18.sp, modifier = Modifier.width(28.dp))
@@ -199,7 +202,7 @@ private fun PhoneNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
             Column(
                 Modifier.width(66.dp).fillMaxHeight().clip(RoundedCornerShape(10.dp))
                     .background(if (active) Color(0xFF1D222B) else Color.Transparent)
-                    .clickable { onSelect(tab) }.focusable().padding(horizontal = 4.dp, vertical = 3.dp),
+                    .testTag(navTabTag(tab)).clickable { onSelect(tab) }.focusable().padding(horizontal = 4.dp, vertical = 3.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
