@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -85,7 +86,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.mihubx.app.data.SubtitleDelayRenderersFactory
@@ -136,8 +141,24 @@ fun PlayerOverlay(
     val preferredText = remember { prefs.getString("subtitle_language", null) }
     val subtitlesDisabled = remember { prefs.getBoolean("subtitle_disabled", false) }
     val savedSpeed = remember(playbackKey) { prefs.getFloat("speed_$playbackKey", 1f) }
+    val loadControl = remember {
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(20_000, 90_000, 2_500, 8_000)
+            .setTargetBufferBytes(64 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+    }
+    val mediaSourceFactory = remember(context) {
+        val http = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(20_000)
+            .setReadTimeoutMs(60_000)
+            .setAllowCrossProtocolRedirects(false)
+        DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
+    }
     val player = remember(context, url) {
         ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(mediaSourceFactory)
             .setRenderersFactory(SubtitleDelayRenderersFactory(context, delayUs))
             .build().apply {
                 setHandleAudioBecomingNoisy(true)
@@ -170,7 +191,10 @@ fun PlayerOverlay(
     var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
     var position by remember(player) { mutableStateOf(0L) }
     var duration by remember(player) { mutableStateOf(0L) }
+    var bufferedPosition by remember(player) { mutableStateOf(0L) }
+    var seekable by remember(player) { mutableStateOf(player.isCurrentMediaItemSeekable) }
     var error by remember { mutableStateOf<String?>(null) }
+    var seekMessage by remember(url) { mutableStateOf<String?>(null) }
     var panel by remember { mutableStateOf<String?>(null) }
     var controls by remember { mutableStateOf(true) }
     var scrubbing by remember { mutableStateOf(false) }
@@ -184,10 +208,27 @@ fun PlayerOverlay(
 
     DisposableEffect(player, playbackKey) {
         var resumeApplied = savedPosition <= 10_000L
+        var hasPlayed = false
+        var bufferingStartedAt = 0L
+        val recentRebufferEvents = mutableListOf<Pair<Long, Long>>()
         val listener = object : Player.Listener {
             override fun onTracksChanged(tracksNow: Tracks) { tracks = tracksNow }
             override fun onPlaybackStateChanged(state: Int) {
                 playerState = state
+                if (state == Player.STATE_BUFFERING && hasPlayed && bufferingStartedAt == 0L) {
+                    bufferingStartedAt = SystemClock.elapsedRealtime()
+                } else if (state == Player.STATE_READY && bufferingStartedAt > 0L) {
+                    val now = SystemClock.elapsedRealtime()
+                    recentRebufferEvents += now to (now - bufferingStartedAt)
+                    recentRebufferEvents.removeAll { now - it.first > 90_000L }
+                    bufferingStartedAt = 0L
+                    val totalStallMs = recentRebufferEvents.sumOf { it.second }
+                    if (recentRebufferEvents.size >= 3 && totalStallMs >= 20_000L) {
+                        val message = "Repeated buffering (${recentRebufferEvents.size} stalls in 90 seconds)"
+                        error = message
+                        latestPlaybackFailure(url, message)
+                    }
+                }
                 if (state == Player.STATE_READY && !resumeApplied) {
                     if (player.duration > savedPosition + 10_000L) player.seekTo(savedPosition)
                     else prefs.edit().remove("position_$playbackKey").apply()
@@ -195,7 +236,10 @@ fun PlayerOverlay(
                 }
                 if (state == Player.STATE_ENDED) prefs.edit().remove("position_$playbackKey").apply()
             }
-            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                if (playing) hasPlayed = true
+            }
             override fun onPlayerError(exception: PlaybackException) {
                 val message = "${exception.errorCodeName}: ${exception.message ?: "Playback failed"}"
                 error = message
@@ -229,6 +273,8 @@ fun PlayerOverlay(
         while (isActive) {
             position = player.currentPosition.coerceAtLeast(0L)
             duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
+            bufferedPosition = player.bufferedPosition.coerceAtLeast(position)
+            seekable = player.isCurrentMediaItemSeekable
             playerState = player.playbackState
             isPlaying = player.isPlaying
             if (duration > 0 && position > 10_000L && position < duration - 10_000L) prefs.edit().putLong("position_$playbackKey", position).apply()
@@ -256,8 +302,8 @@ fun PlayerOverlay(
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
                     Key.DirectionCenter, Key.Enter, Key.Spacebar -> { if (!controls) controls = true else if (player.isPlaying) player.pause() else player.play(); true }
-                    Key.DirectionLeft -> if (!controls) { controls = true; player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)); true } else false
-                    Key.DirectionRight -> if (!controls) { controls = true; player.seekTo(player.currentPosition + 30_000L); true } else false
+                    Key.DirectionLeft -> if (!controls) { controls = true; seekMessage = if (seekBy(player, -10_000L)) null else "This source does not support seeking."; true } else false
+                    Key.DirectionRight -> if (!controls) { controls = true; seekMessage = if (seekBy(player, 30_000L)) null else "This source does not support seeking."; true } else false
                     Key.DirectionUp, Key.DirectionDown -> { controls = true; true }
                     else -> false
                 }
@@ -269,7 +315,16 @@ fun PlayerOverlay(
             modifier = Modifier.fillMaxSize().clickable { controls = true },
             update = { it.player = exoPlayer; it.resizeMode = aspects[aspect].first },
         )
-        if (playerState == Player.STATE_BUFFERING) CircularProgressIndicator(Modifier.align(Alignment.Center).size(44.dp), color = PlayerGold, strokeWidth = 3.dp)
+        if (playerState == Player.STATE_BUFFERING) {
+            Column(
+                Modifier.align(Alignment.Center).background(PlayerPanel, RoundedCornerShape(18.dp)).padding(horizontal = 22.dp, vertical = 17.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(Modifier.size(38.dp), color = PlayerGold, strokeWidth = 3.dp)
+                Spacer(Modifier.height(10.dp))
+                Text("BUFFERING · ${((bufferedPosition - position).coerceAtLeast(0L) / 1000L)}s READY", color = Color.White, fontSize = 10.sp, letterSpacing = 1.sp)
+            }
+        }
 
         if (controls) {
             Column(
@@ -286,11 +341,11 @@ fun PlayerOverlay(
                     PlayerIconControl(Icons.Filled.Info, "INFO", onClick = { panel = if (panel == "info") null else "info" })
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom = if (compact) 8.dp else 20.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    PlayerIconControl(Icons.Filled.Replay10, "−10 SEC", onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) })
+                    PlayerIconControl(Icons.Filled.Replay10, "−10 SEC", enabled = seekable, onClick = { seekMessage = if (seekBy(player, -10_000L)) null else "This source does not support seeking." })
                     Spacer(Modifier.width(14.dp))
                     PlayerIconControl(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (isPlaying) "PAUSE" else "PLAY", prominent = true, onClick = { if (player.isPlaying) player.pause() else { error = null; player.play() } })
                     Spacer(Modifier.width(14.dp))
-                    PlayerIconControl(Icons.Filled.Forward30, "+30 SEC", onClick = { player.seekTo(player.currentPosition + 30_000L) })
+                    PlayerIconControl(Icons.Filled.Forward30, "+30 SEC", enabled = seekable, onClick = { seekMessage = if (seekBy(player, 30_000L)) null else "This source does not support seeking." })
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 10.dp else 28.dp, vertical = 10.dp)) {
                     error?.let { err ->
@@ -299,17 +354,19 @@ fun PlayerOverlay(
                             PlayerIconControl(Icons.Filled.Refresh, "RETRY", onClick = { error = null; player.prepare(); player.playWhenReady = true })
                         }
                     }
+                    seekMessage?.let { Text(it, color = PlayerGold, fontSize = 10.sp, modifier = Modifier.padding(bottom = 4.dp)) }
                     Slider(
                         value = (if (scrubbing) scrubMs else position).toFloat().coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
                         onValueChange = { scrubMs = it.toLong(); scrubbing = true },
-                        onValueChangeFinished = { player.seekTo(scrubMs); scrubbing = false },
+                        onValueChangeFinished = { if (seekable && duration > 0) player.seekTo(scrubMs.coerceIn(0L, duration)); scrubbing = false },
+                        enabled = seekable && duration > 0,
                         valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
                         modifier = Modifier.fillMaxWidth().height(28.dp),
                     )
                     Row(Modifier.fillMaxWidth()) {
                         Text(timeText(if (scrubbing) scrubMs else position), color = Color.White, fontSize = 10.sp)
                         Spacer(Modifier.weight(1f))
-                        Text(if (duration > 0) timeText(duration) else "LIVE / UNKNOWN", color = Color.White.copy(alpha = .8f), fontSize = 10.sp)
+                        Text(if (duration > 0) timeText(duration) + if (seekable) "" else " · NOT SEEKABLE" else "LIVE / UNKNOWN", color = Color.White.copy(alpha = .8f), fontSize = 10.sp)
                     }
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PlayerIconControl(Icons.Filled.GraphicEq, "AUDIO", onClick = { panel = if (panel == "audio") null else "audio" })
@@ -346,6 +403,7 @@ private fun PlayerIconControl(
     label: String,
     onClick: () -> Unit,
     prominent: Boolean = false,
+    enabled: Boolean = true,
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(if (prominent) 18.dp else 12.dp)
@@ -355,7 +413,7 @@ private fun PlayerIconControl(
             .clip(shape)
             .background(if (prominent) Color(0xDDFFFFFF) else Color(0x66181D26))
             .border(1.dp, if (focused) PlayerGold else Color.White.copy(alpha = .24f), shape)
-            .clickable(onClick = onClick).focusable()
+            .clickable(enabled = enabled, onClick = onClick).focusable(enabled = enabled)
             .padding(horizontal = 6.dp, vertical = if (prominent) 8.dp else 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -363,12 +421,12 @@ private fun PlayerIconControl(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (prominent) Color(0xFF10131A) else Color.White,
+            tint = when { !enabled -> Color.White.copy(alpha = .35f); prominent -> Color(0xFF10131A); else -> Color.White },
             modifier = Modifier.size(if (prominent) 31.dp else 21.dp),
         )
         Text(
             text = label,
-            color = if (prominent) Color(0xFF10131A) else Color.White.copy(alpha = .9f),
+            color = when { !enabled -> Color.White.copy(alpha = .35f); prominent -> Color(0xFF10131A); else -> Color.White.copy(alpha = .9f) },
             fontSize = if (prominent) 9.sp else 8.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -454,6 +512,14 @@ private fun trackOptions(tracks: Tracks, type: Int): List<TrackOption> = tracks.
         TrackOption(group, index, type, format, group.isTrackSelected(index), group.isTrackSupported(index),
             listOfNotNull(format.label, format.language?.takeIf(String::isNotBlank), format.sampleMimeType, format.codecs).distinct().joinToString(" · ").ifBlank { "Track ${index + 1}" })
     }
+}
+
+private fun seekBy(player: ExoPlayer, deltaMs: Long): Boolean {
+    if (!player.isCurrentMediaItemSeekable) return false
+    val durationMs = player.duration.takeIf { it > 0 && it != C.TIME_UNSET }
+    val target = (player.currentPosition.coerceAtLeast(0L) + deltaMs).coerceAtLeast(0L)
+    player.seekTo(durationMs?.let { target.coerceAtMost(it) } ?: target)
+    return true
 }
 
 private fun formatInfo(format: Format): String {
