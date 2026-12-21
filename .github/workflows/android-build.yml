@@ -37,7 +37,26 @@ jobs:
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Run protocol tests, lint and build debug APK
-        run: ./gradlew --no-daemon :core:protocol:test :app:lintDebug :app:assembleDebug
+        shell: bash
+        run: |
+          set +e
+          ./gradlew --no-daemon :core:protocol:test :app:lintDebug :app:assembleDebug > gradle-output.log 2>&1
+          result=$?
+          if [ "$result" -ne 0 ]; then
+            tail -n 55 gradle-output.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit "$result"
+          fi
+          cat gradle-output.log
+
+      - name: Preserve Gradle diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mihubx-build-diagnostics
+          path: gradle-output.log
+          retention-days: 3
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
