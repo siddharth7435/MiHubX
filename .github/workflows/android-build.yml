@@ -103,8 +103,17 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install API 35 emulator dependencies
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses
+          set -o pipefail
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "emulator"
 
       - name: Run phone navigation smoke test on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
