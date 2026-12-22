@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -139,6 +140,9 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 progressId = state.playerProgressId,
                 resumePositionMs = state.playerResumePositionMs,
                 streamChoices = state.details?.streams.orEmpty(),
+                currentStream = state.playerStream,
+                onSourceReady = viewModel::onStreamReady,
+                onSourceFailed = viewModel::onStreamFailed,
                 onClose = viewModel::closePlayer,
                 onNextEpisode = viewModel::playNextEpisode,
                 onSelectStream = { choice, resumeMs -> viewModel.play(choice, resumeMs) },
@@ -179,8 +183,20 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 }
             }
         }
+        state.playbackStatus?.let { message ->
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(20.dp).clip(RoundedCornerShape(16.dp))
+                    .background(PanelRaised).border(1.dp, Line, RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (state.playbackStarting) CircularProgressIndicator(color = Brass, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                Text(message, color = Paper, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f).widthIn(max = 720.dp))
+                ActionChip(if (state.playbackStarting) "CANCEL" else "DISMISS", onClick = { viewModel.dismissPlaybackStatus(cancel = state.playbackStarting) })
+            }
+        }
         state.toast?.let { message ->
-            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp).background(PanelRaised, RoundedCornerShape(18.dp)).padding(horizontal = 22.dp, vertical = 12.dp)) {
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = if (state.playbackStatus == null) 32.dp else 104.dp).background(PanelRaised, RoundedCornerShape(18.dp)).padding(horizontal = 22.dp, vertical = 12.dp)) {
                 Text(message, color = Paper, fontSize = 14.sp)
             }
             LaunchedEffect(message) { kotlinx.coroutines.delay(3500); viewModel.statusMessage(null) }

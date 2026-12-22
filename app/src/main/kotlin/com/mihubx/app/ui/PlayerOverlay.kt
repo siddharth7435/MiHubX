@@ -125,6 +125,9 @@ fun PlayerOverlay(
     progressId: String,
     resumePositionMs: Long?,
     streamChoices: List<StreamChoice>,
+    currentStream: StreamChoice?,
+    onSourceReady: (StreamChoice, seekable: Boolean, actualHeight: Int, languageMismatch: Boolean, positionMs: Long) -> Unit,
+    onSourceFailed: (StreamChoice, positionMs: Long) -> Unit,
     onClose: () -> Unit,
     onNextEpisode: () -> Unit,
     onSelectStream: (StreamChoice, resumePositionMs: Long) -> Unit,
@@ -218,6 +221,8 @@ fun PlayerOverlay(
     var duration by remember(player) { mutableStateOf(0L) }
     var seekable by remember(player) { mutableStateOf(player.isCurrentMediaItemSeekable) }
     var error by remember { mutableStateOf<String?>(null) }
+    var sourceChecked by remember(url) { mutableStateOf(false) }
+    var sourceFailureReported by remember(url) { mutableStateOf(false) }
     var seekMessage by remember(url) { mutableStateOf<String?>(null) }
     var panel by remember { mutableStateOf<String?>(null) }
     var controls by remember { mutableStateOf(true) }
@@ -256,12 +261,29 @@ fun PlayerOverlay(
         }
     }
 
-    DisposableEffect(player, playbackKey) {
+    DisposableEffect(player, playbackKey, currentStream) {
         var resumeApplied = savedPosition <= 10_000L
         val listener = object : Player.Listener {
             override fun onTracksChanged(tracksNow: Tracks) { tracks = tracksNow }
             override fun onPlaybackStateChanged(state: Int) {
                 playbackState = state
+                if (state == Player.STATE_READY && !sourceChecked) {
+                    sourceChecked = true
+                    val currentTracks = player.currentTracks.groups
+                    val audioLanguages = currentTracks.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { group ->
+                        (0 until group.length).filter { index -> group.isTrackSelected(index) }.mapNotNull { index ->
+                            group.getTrackFormat(index).language?.lowercase()?.takeIf { it.isNotBlank() && it != "und" }
+                        }
+                    }
+                    val preferredLanguage = (preferredAudio ?: "hi").lowercase()
+                    val languageMismatch = audioLanguages.isNotEmpty() && audioLanguages.none { it.startsWith(preferredLanguage) }
+                    val actualHeight = currentTracks.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
+                        (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it).height }
+                    }.maxOrNull() ?: 0
+                    currentStream?.let {
+                        onSourceReady(it, player.isCurrentMediaItemSeekable, actualHeight, languageMismatch, player.currentPosition.coerceAtLeast(0L))
+                    }
+                }
                 if (state == Player.STATE_READY && !resumeApplied) {
                     if (player.isCurrentMediaItemSeekable) {
                         if (player.duration > savedPosition + 10_000L) player.seekTo(savedPosition)
@@ -278,6 +300,10 @@ fun PlayerOverlay(
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
             override fun onPlayerError(exception: PlaybackException) {
                 error = playerErrorMessage(exception)
+                if (!sourceFailureReported) {
+                    sourceFailureReported = true
+                    currentStream?.let { onSourceFailed(it, player.currentPosition.coerceAtLeast(0L)) }
+                }
             }
         }
         player.addListener(listener)
