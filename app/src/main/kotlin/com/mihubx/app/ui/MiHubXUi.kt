@@ -65,6 +65,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -483,6 +485,10 @@ private fun DetailsOverlay(
     val seasons = metadata?.seasons.orEmpty()
     val item = metadata?.toMediaRef() ?: detail.item
     val compact = LocalConfiguration.current.screenWidthDp < 600
+    val detailsFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(detail.item.key) {
+        runCatching { detailsFocusRequester.requestFocus() }
+    }
     Box(modifier.background(Ink.copy(alpha = .985f))) {
         item.backdropUrl?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(350.dp)) }
         Box(Modifier.fillMaxWidth().height(360.dp).background(Brush.verticalGradient(listOf(Color(0x44090B10), Ink))))
@@ -490,7 +496,7 @@ private fun DetailsOverlay(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("DETAILS", color = Brass, fontSize = 10.sp, letterSpacing = 2.4.sp)
                 Spacer(Modifier.weight(1f))
-                ActionChip("CLOSE", onClick = vm::closeDetails)
+                ActionChip("CLOSE", onClick = vm::closeDetails, modifier = Modifier.focusRequester(detailsFocusRequester).testTag("details-close"))
             }
             Spacer(Modifier.height(24.dp))
             if (compact) {
@@ -770,11 +776,17 @@ private fun InputField(
 }
 
 @Composable
-internal fun ActionChip(label: String, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun ActionChip(
+    label: String,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.045f else 1f, animationSpec = androidx.compose.animation.core.spring(dampingRatio = .72f, stiffness = 450f), label = "button-focus")
     Box(
-        Modifier.graphicsLayer(scaleX = scale, scaleY = scale).onFocusChanged { focused = it.isFocused }
+        modifier.graphicsLayer(scaleX = scale, scaleY = scale).onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) Brass else if (focused) Color(0xFF252C37) else Panel)
             .border(if (focused) 2.dp else 1.dp, if (focused || selected) Brass else Line, RoundedCornerShape(12.dp))
