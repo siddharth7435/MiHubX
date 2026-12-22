@@ -16,6 +16,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -270,9 +272,9 @@ private fun PhoneNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
 private fun MainScreenContent(tab: MainTab, state: com.mihubx.app.AppUiState, vm: MainViewModel, modifier: Modifier = Modifier) {
     when (tab) {
         MainTab.Home -> HomeScreen(state.homeSections, state.continueWatching, state.homeLoading, state.homeError, state.tmdbConfigured, vm, modifier)
-        MainTab.Movies -> BrowseScreen("Movies", "movie", state.browse, state.genres, state.genreIndex, state.yearFilter, vm, modifier)
-        MainTab.Series -> BrowseScreen("Series", "tv", state.browse, state.genres, state.genreIndex, state.yearFilter, vm, modifier)
-        MainTab.Discover -> BrowseScreen("Discover", "movie", state.browse, state.genres, state.genreIndex, state.yearFilter, vm, modifier)
+        MainTab.Movies -> BrowseScreen("Movies", "movie", state.browse, state.genres, state.genreIndex, state.yearFilter, state.tmdbConfigured, vm, modifier)
+        MainTab.Series -> BrowseScreen("Series", "tv", state.browse, state.genres, state.genreIndex, state.yearFilter, state.tmdbConfigured, vm, modifier)
+        MainTab.Discover -> BrowseScreen("Discover", "movie", state.browse, state.genres, state.genreIndex, state.yearFilter, state.tmdbConfigured, vm, modifier)
         MainTab.Search -> SearchScreen(state, vm, modifier)
         MainTab.Library -> LibraryScreen(state.library, vm, modifier)
         MainTab.Addons -> AddonsScreen(state, vm, modifier)
@@ -299,10 +301,12 @@ private fun HomeScreen(
                 Column(Modifier.widthIn(max = 580.dp)) {
                     Text("YOUR NEXT\nGREAT STORY", color = Paper, fontSize = 37.sp, lineHeight = 43.sp, fontWeight = FontWeight.Light, letterSpacing = 1.2.sp)
                     Spacer(Modifier.height(11.dp))
-                    Text(if (!configured) "Connect your TMDB account token and add trusted Stremio manifest URLs to build a live catalog." else "Your live catalog is being gathered from TMDB and installed add-ons." , color = Muted, fontSize = 14.sp, lineHeight = 21.sp)
+                    Text(if (!configured) "TMDB is optional: installed add-ons can still provide catalogs and search when their manifests advertise those features." else "Your live catalog is gathered from TMDB and enabled add-on catalogs." , color = Muted, fontSize = 14.sp, lineHeight = 21.sp)
                     Spacer(Modifier.height(18.dp))
-                    if (!configured) ActionChip("SET UP TMDB IN SETTINGS", onClick = { vm.navigate(MainTab.Settings) })
-                    else ActionChip("REFRESH CATALOG", onClick = vm::refreshHomeCatalog)
+                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        ActionChip("REFRESH CATALOG", onClick = vm::refreshHomeCatalog)
+                        if (!configured) ActionChip("TMDB SETTINGS", onClick = { vm.navigate(MainTab.Settings) })
+                    }
                 }
             }
         }
@@ -316,6 +320,7 @@ private fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ContinueWatchingSection(entries: List<ContinueWatchingEntry>, vm: MainViewModel) {
     Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
@@ -331,7 +336,11 @@ private fun ContinueWatchingSection(entries: List<ContinueWatchingEntry>, vm: Ma
                     Modifier.width(224.dp).clip(shape).background(Panel)
                         .border(if (focused) 2.dp else 1.dp, if (focused) Brass else Line, shape)
                         .onFocusChanged { focused = it.isFocused }
-                        .clickable { vm.resumeContinueWatching(entry) }.focusable()
+                        .combinedClickable(
+                            onClick = { vm.resumeContinueWatching(entry) },
+                            onLongClickLabel = "Remove from Continue Watching",
+                            onLongClick = { vm.removeContinueWatching(entry) },
+                        ).focusable()
                         .testTag("continue-${entry.progressId}"),
                 ) {
                     Box(Modifier.fillMaxWidth().height(126.dp).background(PanelRaised)) {
@@ -339,6 +348,16 @@ private fun ContinueWatchingSection(entries: List<ContinueWatchingEntry>, vm: Ma
                             AsyncImage(model = image, contentDescription = entry.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                         }
                         Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color.White.copy(alpha = .35f)))
+                        Text(
+                            "HOLD TO REMOVE",
+                            color = Color.White,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = .6.sp,
+                            modifier = Modifier.align(Alignment.TopEnd).padding(7.dp)
+                                .clip(RoundedCornerShape(6.dp)).background(Color(0xAA111318))
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                        )
                         Box(
                             Modifier.align(Alignment.BottomStart).fillMaxWidth(
                                 (entry.positionMs.toFloat() / entry.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f),
@@ -437,7 +456,7 @@ private fun posterColumns(horizontalPadding: Int = 68): Int {
 @Composable
 private fun BrowseScreen(
     title: String, type: String, page: BrowsePageState, genres: List<com.mihubx.app.data.GenreFilter>, genreIndex: Int, year: String,
-    vm: MainViewModel, modifier: Modifier,
+    tmdbConfigured: Boolean, vm: MainViewModel, modifier: Modifier,
 ) {
     val compact = LocalConfiguration.current.screenWidthDp < 600
     val columns = posterColumns(if (compact) 32 else 68)
@@ -450,9 +469,11 @@ private fun BrowseScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (genres.isNotEmpty()) ActionChip(genres.getOrNull(genreIndex)?.name ?: "All genres", onClick = { vm.rotateGenre(type) })
-                    InputField(year, vm::setYearFilter, "Year", Modifier.width(96.dp))
-                    ActionChip("APPLY", onClick = { vm.loadBrowse(type) })
+                    if (tmdbConfigured) {
+                        if (genres.isNotEmpty()) ActionChip(genres.getOrNull(genreIndex)?.name ?: "All genres", onClick = { vm.rotateGenre(type) })
+                        InputField(year, vm::setYearFilter, "Year", Modifier.width(96.dp))
+                        ActionChip("APPLY", onClick = { vm.loadBrowse(type) })
+                    } else Text("ENABLED ADD-ON CATALOGS", color = Brass, fontSize = 9.sp, letterSpacing = .8.sp)
                     Text("${page.page}/${page.totalPages}", color = Muted, fontSize = 10.sp)
                 }
             }
@@ -460,18 +481,24 @@ private fun BrowseScreen(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 10.dp)) {
                 Text(title, color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
                 Spacer(Modifier.width(28.dp))
-                if (genres.isNotEmpty()) ActionChip(genres.getOrNull(genreIndex)?.name ?: "All genres", onClick = { vm.rotateGenre(type) })
-                Spacer(Modifier.width(12.dp))
-                InputField(year, vm::setYearFilter, "Year", Modifier.width(110.dp))
-                Spacer(Modifier.width(8.dp))
-                ActionChip("APPLY", onClick = { vm.loadBrowse(type) })
+                if (tmdbConfigured) {
+                    if (genres.isNotEmpty()) ActionChip(genres.getOrNull(genreIndex)?.name ?: "All genres", onClick = { vm.rotateGenre(type) })
+                    Spacer(Modifier.width(12.dp))
+                    InputField(year, vm::setYearFilter, "Year", Modifier.width(110.dp))
+                    Spacer(Modifier.width(8.dp))
+                    ActionChip("APPLY", onClick = { vm.loadBrowse(type) })
+                } else Text("ENABLED ADD-ON CATALOGS", color = Brass, fontSize = 9.sp, letterSpacing = .8.sp)
                 Spacer(Modifier.weight(1f))
                 Text("PAGE ${page.page} / ${page.totalPages}", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
             }
         }
         page.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(bottom = 10.dp)) }
         if (page.loading && page.items.isEmpty()) StatusLine("Loading live titles…")
-        if (page.items.isEmpty() && !page.loading && page.error == null) EmptyPanel("Nothing to show", "Connect TMDB in Settings, then refresh this screen.")
+        if (page.items.isEmpty() && !page.loading && page.error == null) EmptyPanel(
+            "Nothing to show",
+            if (tmdbConfigured) "No titles were returned for these filters. Try clearing the year or genre."
+            else "Browsing uses enabled add-on catalogs. Stream-only add-ons cannot populate movie lists; install a provider that advertises catalogs or add a TMDB token.",
+        )
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 22.dp)) {
             items(page.items.chunked(columns), key = { row -> row.firstOrNull()?.key ?: row.hashCode().toString() }) { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) { row.forEach { PosterCard(it, { vm.openDetails(it) }) } }
@@ -519,9 +546,13 @@ private fun SearchScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
         }
         Spacer(Modifier.height(12.dp))
         state.searchResults.error?.let { StatusLine(it, warning = true) }
-        if (state.searchBusy) StatusLine("Searching TMDB…")
+        if (state.searchBusy) StatusLine(if (state.tmdbConfigured) "Searching TMDB and enabled add-on catalogs…" else "Searching enabled add-on catalogs…")
         if (state.searchResults.items.isEmpty() && !state.searchBusy && state.searchResults.error == null) {
-            EmptyPanel("Find your next watch", "Search results are live from TMDB. Select a title to see metadata and ask installed add-ons for available playback options.")
+            EmptyPanel(
+                "Find your next watch",
+                if (state.tmdbConfigured) "Search results combine TMDB with enabled add-on catalogs that explicitly advertise a search field. Stream-only providers are queried after you choose a title."
+                else "Without a TMDB key, search uses enabled add-on catalogs that explicitly advertise search. Stream-only add-ons cannot search titles, but can return sources for IDs you already have.",
+            )
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 12.dp, bottom = 24.dp)) {
             items(state.searchResults.items.chunked(columns), key = { it.firstOrNull()?.key ?: it.hashCode().toString() }) { row ->
@@ -791,7 +822,7 @@ private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (compact) 16.dp else 34.dp, vertical = 8.dp)) {
         Text("Add-ons", color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
         Spacer(Modifier.height(6.dp))
-        Text("Install Stremio-compatible manifests. Provider URLs are stored encrypted on this device; remote manifest content is treated as untrusted.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.widthIn(max = 850.dp))
+        Text("Install Stremio-compatible manifests. Provider URLs are stored encrypted on this device; remote manifests and results are untrusted. Catalog search only works when a provider explicitly declares it. Install sources only when you are authorized to use them.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.widthIn(max = 850.dp))
         Spacer(Modifier.height(20.dp))
         Text("SUGGESTED MANIFESTS", color = Brass, fontSize = 10.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(9.dp))
@@ -875,7 +906,7 @@ private fun SettingsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (compact) 16.dp else 34.dp, vertical = 8.dp)) {
         Text("Settings", color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
         Spacer(Modifier.height(20.dp))
-        SectionPanel("TMDB CONNECTION", "TMDB powers the live search, browse catalogs, posters, ratings and details. A Read Access Token is required.") {
+        SectionPanel("TMDB CONNECTION", "TMDB adds global metadata, search and browse. It is optional: enabled add-ons can supply search/catalog results only when their manifests explicitly advertise those resources.") {
             Text(if (state.tmdbConfigured) "Connected token is encrypted locally." else "No TMDB token configured.", color = if (state.tmdbConfigured) Color(0xFF91B99A) else Muted, fontSize = 12.sp)
             Spacer(Modifier.height(9.dp))
             InputField(state.tmdbTokenDraft, vm::setTmdbTokenDraft, "TMDB Read Access Token", Modifier.fillMaxWidth(), password = true)
@@ -888,9 +919,9 @@ private fun SettingsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, 
             Text(state.tmdbStatus, color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
         }
         Spacer(Modifier.height(12.dp))
-        SectionPanel("PLAYBACK SCOPE", "Direct HTTPS sources are sent to Media3. Torrentio may return infoHash/P2P results; unlike Stremio, MiHubX does not yet embed the local torrent streaming server needed to turn those into a player URL. Codec compatibility still depends on your Android TV device.") { }
+        SectionPanel("PLAYBACK SCOPE", "Direct HTTPS sources are sent to Media3. infoHash/P2P results still need a local torrent engine, which MiHubX does not package. The optional Webtor manifest streams from Webtor's servers and its manifest requires paid-plan configuration; installing it alone does not enable playback. Codec support depends on your Android device.") { }
         Spacer(Modifier.height(12.dp))
-        SectionPanel("PRIVACY & PROVIDERS", "Add-ons are independent third-party services. When queried, they receive the media identifiers in the request. MiHubX does not forward the TMDB token to add-ons.") { }
+        SectionPanel("PRIVACY & PROVIDERS", "Add-ons are independent third-party services. When searched, they receive your search term; stream and metadata requests send the selected content ID. MiHubX does not forward the TMDB token to add-ons. Review each provider before enabling it.") { }
         Spacer(Modifier.height(20.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(com.mihubx.app.R.drawable.mihubx_brand), contentDescription = "MiHubX", modifier = Modifier.size(22.dp))

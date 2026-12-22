@@ -27,6 +27,7 @@ data class MediaRef(
 ) {
     val contentId: String? get() = imdbId?.takeIf(String::isNotBlank)
         ?: tmdbId?.let { "tmdb:$it" }
+        ?: providerId?.let { providerKey -> key.substringAfter("$providerKey:", "").takeIf(String::isNotBlank) }
         ?: key.takeIf { it.startsWith("tt") || it.startsWith("kitsu") || it.startsWith("tmdb:") }
 }
 

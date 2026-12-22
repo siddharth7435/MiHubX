@@ -556,8 +556,8 @@ private fun PlayerIconControl(
             .graphicsLayer(scaleX = scale, scaleY = scale)
             .onFocusChanged { focused = it.isFocused; onFocused(it.isFocused) }
             .clip(shape)
-            .background(if (prominent) Color.White else if (focused) Color(0xF0242831) else Color(0xC414171D))
-            .border(if (focused) 2.dp else 1.dp, if (focused) PlayerRed else Color.White.copy(alpha = .28f), shape)
+            .background(Color.Transparent)
+            .border(if (focused) 2.dp else 0.dp, if (focused) PlayerRed else Color.Transparent, shape)
             .clickable(enabled = enabled, onClick = onClick).focusable(enabled = enabled)
             .padding(horizontal = 4.dp, vertical = if (prominent) 8.dp else 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -566,12 +566,12 @@ private fun PlayerIconControl(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = when { !enabled -> Color.White.copy(alpha = .35f); prominent -> Color(0xFF141414); else -> Color.White },
+            tint = when { !enabled -> Color.White.copy(alpha = .35f); prominent -> PlayerRed; else -> Color.White },
             modifier = Modifier.size(if (prominent) 38.dp else 24.dp),
         )
         Text(
             text = label,
-            color = when { !enabled -> Color.White.copy(alpha = .35f); prominent -> Color(0xFF141414); else -> Color.White },
+            color = if (enabled) Color.White else Color.White.copy(alpha = .35f),
             fontSize = if (prominent) 10.sp else 9.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

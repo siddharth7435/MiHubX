@@ -38,6 +38,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+private data class AddonCatalogSearch(val items: List<MediaRef>, val hasMore: Boolean, val catalogCount: Int)
+
 sealed class MainTab(val label: String, val icon: String) {
     data object Home : MainTab("Home", "⌂")
     data object Movies : MainTab("Movies", "▣")
@@ -59,7 +61,7 @@ data class AppUiState(
     val continueWatching: List<ContinueWatchingEntry> = emptyList(),
     val tmdbConfigured: Boolean = false,
     val tmdbTokenDraft: String = "",
-    val tmdbStatus: String = "Add a TMDB Read Access Token in Settings to enable live catalogs and search.",
+    val tmdbStatus: String = "TMDB is optional; enabled add-on catalogs can provide search and browsing when their manifests support it.",
     val providerUrlDraft: String = "",
     val configureUrlDraft: String = "",
     val providerBusy: Boolean = false,
@@ -89,10 +91,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as MiHubXApplication).graph
     private val continueStore = ContinueWatchingStore(application)
     private var searchJob: Job? = null
+    private var browseJob: Job? = null
     private var homeLoadJob: Job? = null
     private var providerCatalogJob: Job? = null
     private var streamScanJob: Job? = null
     private var searchRequestId = 0L
+    private var browseRequestId = 0L
     private var detailsJob: Job? = null
     private var detailsRequestId = 0L
     private var episodeRequestId = 0L
@@ -132,6 +136,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         if (_state.value.tmdbConfigured) loadHome()
+        if (_state.value.tab == MainTab.Home) loadProviderCatalogs()
     }
 
     private val tabHistory = mutableListOf<MainTab>()
@@ -167,6 +172,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun showTab(tab: MainTab) {
+        if (_state.value.tab != tab) {
+            browseJob?.cancel()
+            browseRequestId++
+        }
         if (tab != MainTab.Home) {
             providerCatalogJob?.cancel()
             providerCatalogJob = null
@@ -204,9 +213,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearTmdbToken() {
+        homeLoadJob?.cancel()
+        browseJob?.cancel()
+        browseRequestId++
+        searchJob?.cancel()
+        searchRequestId++
         viewModelScope.launch(Dispatchers.IO) {
             graph.secureStore.setTmdbToken("")
-            _state.update { it.copy(tmdbConfigured = false, tmdbStatus = "TMDB token removed.", homeSections = emptyList(), searchResults = BrowsePageState()) }
+            _state.update { it.copy(tmdbConfigured = false, tmdbStatus = "TMDB token removed. Enabled add-on catalogs remain available where supported.", homeSections = emptyList(), searchResults = BrowsePageState()) }
+            loadProviderCatalogs()
         }
     }
 
@@ -237,7 +252,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val jobs = mutableListOf<kotlinx.coroutines.Deferred<HomeSection?>>()
                 enabled.forEach { entity ->
                     val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest
-                    manifest?.catalogs?.forEach { catalog ->
+                    manifest?.catalogs?.take((40 - jobs.size).coerceAtLeast(0))?.forEach { catalog ->
                         jobs += async {
                             runCatchingCancellable { graph.addonRepository.getCatalog(entity, catalog.type, catalog.id) }
                                 .getOrNull()?.asSequence()?.take(40)?.mapNotNull { it.toMediaRef(entity.providerKey) }?.toList()
@@ -259,25 +274,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadBrowse(type: String, page: Int = 1, append: Boolean = false) {
+        browseJob?.cancel()
+        val requestId = ++browseRequestId
         if (!graph.secureStore.getTmdbToken().isNullOrBlank()) {
             if (_state.value.genresForType != type) _state.update { it.copy(genres = emptyList(), genresForType = "", genreIndex = -1) }
             val current = _state.value
             _state.update { it.copy(browse = it.browse.copy(loading = true, error = null)) }
-            viewModelScope.launch {
-                runCatching {
+            browseJob = viewModelScope.launch {
+                val result = runCatching {
                     val genre = current.genres.getOrNull(current.genreIndex)?.id
                     val year = current.yearFilter.toIntOrNull()?.takeIf { it in 1870..2100 }
                     graph.tmdbRepository.discoverPage(type, page, genre, year)
-                }.onSuccess { result ->
+                }
+                if (requestId != browseRequestId) return@launch
+                result.onSuccess { resultPage ->
                     _state.update { state ->
-                        val combined = if (append) mergeMedia(state.browse.items + result.items) else result.items
-                        state.copy(browse = BrowsePageState(combined, result.page, result.totalPages, false, null, state.genres.getOrNull(state.genreIndex)?.id, state.yearFilter.toIntOrNull()))
+                        val combined = if (append) mergeMedia(state.browse.items + resultPage.items) else resultPage.items
+                        state.copy(browse = BrowsePageState(combined, resultPage.page, resultPage.totalPages, false, null, state.genres.getOrNull(state.genreIndex)?.id, state.yearFilter.toIntOrNull()))
                     }
                 }.onFailure { error -> _state.update { it.copy(browse = it.browse.copy(loading = false, error = error.message?.take(160) ?: "Catalog request failed")) } }
                 if (_state.value.genresForType != type) loadGenres(type)
             }
         } else {
-            _state.update { it.copy(browse = it.browse.copy(loading = false, error = "Add a TMDB Read Access Token in Settings to load live catalogs.")) }
+            loadAddonBrowse(type, page, append, requestId)
+        }
+    }
+
+    private fun loadAddonBrowse(type: String, page: Int, append: Boolean, requestId: Long) {
+        _state.update { it.copy(browse = it.browse.copy(loading = true, error = null)) }
+        browseJob = viewModelScope.launch {
+            val enabled = graph.database.addons().enabled()
+            val querySpecs = enabled.flatMap { entity ->
+                val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest ?: return@flatMap emptyList()
+                manifest.catalogs.filter { catalog ->
+                    catalog.type == stremioType(type) &&
+                        manifest.supports("catalog", catalog.type) &&
+                        catalog.extra.none { it.required && !it.name.equals("skip", true) } &&
+                        (page == 1 || catalog.extra.any { it.name.equals("skip", true) })
+                }.map { entity to it }
+            }.take(40)
+            val outcomes = supervisorScope {
+                querySpecs.map { (entity, catalog) -> async {
+                    val extra = if (catalog.extra.any { it.name.equals("skip", true) }) mapOf("skip" to ((page - 1) * 20).toString()) else emptyMap()
+                    val metas = runCatchingCancellable { graph.addonRepository.getCatalog(entity, catalog.type, catalog.id, extra) }.getOrDefault(emptyList())
+                    metas.take(40).mapNotNull { it.toMediaRef(entity.providerKey) } to
+                        (catalog.extra.any { it.name.equals("skip", true) } && metas.size >= 20)
+                } }.awaitAll()
+            }
+            if (requestId != browseRequestId) return@launch
+            val found = outcomes.flatMap { it.first }
+            val hasMore = outcomes.any { it.second }
+            val old = if (append) _state.value.browse.items else emptyList()
+            val items = mergeMedia(old + found)
+            val error = if (querySpecs.isEmpty()) "No enabled add-on advertises a catalog for ${stremioType(type)}. Stream-only add-ons can still provide sources after opening a title." else null
+            _state.update { it.copy(browse = BrowsePageState(items, page, if (hasMore) page + 1 else page, false, error)) }
         }
     }
 
@@ -303,34 +353,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setYearFilter(value: String) = _state.update { it.copy(yearFilter = value.filter(Char::isDigit).take(4)) }
 
     fun runSearch(page: Int = 1, append: Boolean = false) {
-        val s = _state.value
-        if (s.searchDraft.isBlank()) {
+        val query = _state.value.searchDraft.trim()
+        val mode = _state.value.searchMode
+        if (query.isBlank()) {
             searchJob?.cancel()
             searchRequestId++
             _state.update { it.copy(searchBusy = false, searchResults = BrowsePageState()) }
             return
         }
-        if (!graph.secureStore.getTmdbToken().isNullOrBlank()) {
-            searchJob?.cancel()
-            val requestId = ++searchRequestId
-            _state.update { it.copy(searchBusy = true, searchResults = it.searchResults.copy(error = null)) }
-            searchJob = viewModelScope.launch {
-                val result = runCatching { graph.tmdbRepository.searchPage(s.searchDraft, s.searchMode, page) }
-                if (requestId != searchRequestId) return@launch
-                result
-                    .onSuccess { resultPage ->
-                        _state.update { state ->
-                            val items = if (append) mergeMedia(state.searchResults.items + resultPage.items) else resultPage.items
-                            state.copy(searchBusy = false, searchResults = BrowsePageState(items, resultPage.page, resultPage.totalPages, false))
-                        }
-                    }
-                    .onFailure { error -> _state.update { it.copy(searchBusy = false, searchResults = it.searchResults.copy(error = error.message?.take(160) ?: "Search failed")) } }
-            }
-        } else {
-            searchJob?.cancel()
-            searchRequestId++
-            _state.update { it.copy(searchBusy = false, searchResults = BrowsePageState(error = "Add a TMDB Read Access Token in Settings to search.")) }
+        searchJob?.cancel()
+        val requestId = ++searchRequestId
+        val hasTmdb = !graph.secureStore.getTmdbToken().isNullOrBlank()
+        _state.update { current ->
+            current.copy(
+                searchBusy = true,
+                searchResults = if (append) current.searchResults.copy(error = null) else BrowsePageState(loading = true),
+            )
         }
+        searchJob = viewModelScope.launch {
+            val tmdbResult = if (hasTmdb) runCatchingCancellable { graph.tmdbRepository.searchPage(query, mode, page) } else null
+            val addonResult = runCatchingCancellable { searchAddonCatalogs(query, mode, page) }
+                .getOrElse { AddonCatalogSearch(emptyList(), false, 0) }
+            if (requestId != searchRequestId) return@launch
+            val tmdbPage = tmdbResult?.getOrNull()
+            val tmdbTotalPages = tmdbPage?.totalPages ?: page
+            val oldItems = if (append) _state.value.searchResults.items else emptyList()
+            val items = mergeMedia(oldItems + tmdbPage?.items.orEmpty() + addonResult.items)
+            val totalPages = maxOf(tmdbTotalPages, if (addonResult.hasMore) page + 1 else page)
+            val error = when {
+                !hasTmdb && addonResult.catalogCount == 0 -> "No enabled add-on advertises a searchable catalog. Add-ons that only provide streams cannot search titles."
+                hasTmdb && tmdbResult?.isFailure == true && items.isEmpty() -> "TMDB search failed and no enabled add-on catalog returned results. Check your connection or provider configuration."
+                else -> null
+            }
+            _state.update {
+                it.copy(searchBusy = false, searchResults = BrowsePageState(items, page, totalPages, false, error))
+            }
+        }
+    }
+
+    private suspend fun searchAddonCatalogs(query: String, mode: String, page: Int): AddonCatalogSearch {
+        val enabled = graph.database.addons().enabled()
+        val specs = enabled.flatMap { entity ->
+            val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest ?: return@flatMap emptyList()
+            manifest.catalogs.filter { catalog ->
+                catalog.extra.any { it.name.equals("search", true) } &&
+                    catalog.type in when (mode) {
+                        "movie" -> setOf("movie")
+                        "tv" -> setOf("series", "tv")
+                        else -> setOf("movie", "series", "tv")
+                    } &&
+                    manifest.supports("catalog", catalog.type) &&
+                    catalog.extra.none { it.required && !it.name.equals("search", true) && !it.name.equals("skip", true) } &&
+                    (page == 1 || catalog.extra.any { it.name.equals("skip", true) })
+            }.map { entity to it }
+        }.take(40)
+        val results = supervisorScope {
+            specs.map { (entity, catalog) -> async {
+                val extra = buildMap {
+                    put(catalog.extra.first { it.name.equals("search", true) }.name, query)
+                    if (catalog.extra.any { it.name.equals("skip", true) }) put("skip", ((page - 1) * 20).toString())
+                }
+                val metas = runCatchingCancellable {
+                    graph.addonRepository.getCatalog(entity, catalog.type, catalog.id, extra)
+                }.getOrDefault(emptyList())
+                metas.take(40).mapNotNull { it.toMediaRef(entity.providerKey) } to
+                    (catalog.extra.any { it.name.equals("skip", true) } && metas.size >= 20)
+            } }.awaitAll()
+        }
+        return AddonCatalogSearch(results.flatMap { it.first }, results.any { it.second }, specs.size)
     }
 
     fun setSearchDraft(value: String) = _state.update { it.copy(searchDraft = value) }
@@ -424,7 +514,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(details = it.details?.copy(loading = true, error = null, streams = emptyList())) }
         streamScanJob = viewModelScope.launch {
             val providers = graph.database.addons().enabled()
-            val base = details?.imdb ?: item.imdbId ?: item.tmdbId?.let { "tmdb:$it" }
+            val base = details?.imdb ?: item.contentId
                 ?: item.key.substringAfterLast(':').takeIf(String::isNotBlank)
             val protocolType = stremioType(item.mediaType)
             val id = base?.let { if (item.mediaType == "tv") "$it:$season:$episode" else it }
@@ -472,7 +562,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeContinueWatching(entry: ContinueWatchingEntry) {
-        _state.update { it.copy(continueWatching = continueStore.remove(entry.progressId)) }
+        _state.update {
+            it.copy(
+                continueWatching = continueStore.remove(entry.progressId),
+                toast = "Removed ${entry.title.take(48)} from Continue Watching.",
+            )
+        }
     }
 
     fun recordPlaybackProgress(progressId: String, positionMs: Long, durationMs: Long) {
@@ -600,7 +695,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             graph.addonRepository.validateAndInstall(url, configure)
                 .onSuccess { record ->
-                    _state.update { it.copy(providerBusy = false, providerMessage = "${record.manifest.name} installed · ${record.manifest.resources.joinToString { r -> r.name }}", providerUrlDraft = "", configureUrlDraft = "") }
+                    val note = if (record.manifest.configurationRequired) "Configuration is required by this manifest; playback is unverified." else "Manifest accepted; returned streams still need testing."
+                    _state.update { it.copy(providerBusy = false, providerMessage = "${record.manifest.name} installed · $note", providerUrlDraft = "", configureUrlDraft = "") }
                     loadProviderCatalogs()
                 }
                 .onFailure { error -> _state.update { it.copy(providerBusy = false, providerMessage = error.message?.take(180) ?: "Could not validate manifest") } }
@@ -611,7 +707,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(providerBusy = true, providerMessage = "Validating ${preset.name} manifest…") }
         viewModelScope.launch {
             graph.addonRepository.validateAndInstall(preset.manifestUrl, preset.configureUrl)
-                .onSuccess { record -> _state.update { it.copy(providerBusy = false, providerMessage = "${record.manifest.name} installed and ready.") } }
+                .onSuccess { record ->
+                    val note = if (record.manifest.configurationRequired) "Manifest requires configuration; playback is unverified." else "Manifest accepted; returned streams still need testing."
+                    _state.update { it.copy(providerBusy = false, providerMessage = "${record.manifest.name} installed. $note") }
+                    loadProviderCatalogs()
+                }
                 .onFailure { error -> _state.update { it.copy(providerBusy = false, providerMessage = "${preset.name}: ${error.message?.take(150) ?: "unavailable"}") } }
         }
     }

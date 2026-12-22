@@ -114,6 +114,10 @@ val providerPresets = listOf(
         "OpenSubtitles v3", "https://opensubtitles-v3.strem.io/manifest.json", null,
         "Official Stremio-compatible subtitle add-on; does not provide video streams.",
     ),
+    ProviderPreset(
+        "Webtor.io", "https://webtor.io/stremio/manifest.json", null,
+        "Server-hosted torrent playback for a Webtor library. Manifest requires configuration and a paid plan; MiHubX does not yet implement Webtor's external account-configuration exchange, so installing this manifest alone may not yield playable streams.",
+    ),
 )
 
 class AddonRepository(
@@ -139,7 +143,8 @@ class AddonRepository(
             }
             val key = sha256(url)
             val previous = dao.find(key)
-            val record = ProviderRecord(key, url, configureUrl, manifest, raw, previous?.enabled ?: true, "Manifest OK", System.currentTimeMillis())
+            val status = if (manifest.configurationRequired) "Manifest OK · configuration required" else "Manifest OK · streams unverified"
+            val record = ProviderRecord(key, url, configureUrl, manifest, raw, previous?.enabled ?: true, status, System.currentTimeMillis())
             dao.upsert(record.toEntity(secureStore, gson))
             record
         }
@@ -154,7 +159,8 @@ class AddonRepository(
                 is ManifestParseResult.Invalid -> error(parsed.reason)
             }
             val configureUrl = provider.configureUrlCipher?.let(secureStore::decryptOrNull)
-            val record = ProviderRecord(provider.providerKey, url, configureUrl, manifest, raw, provider.enabled, "Manifest OK", System.currentTimeMillis())
+            val status = if (manifest.configurationRequired) "Manifest OK · configuration required" else "Manifest OK · streams unverified"
+            val record = ProviderRecord(provider.providerKey, url, configureUrl, manifest, raw, provider.enabled, status, System.currentTimeMillis())
             dao.upsert(record.toEntity(secureStore, gson))
             record
         }.onFailure { failure ->
