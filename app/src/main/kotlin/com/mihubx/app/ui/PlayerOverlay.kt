@@ -425,7 +425,7 @@ fun PlayerOverlay(
                 (LayoutInflater.from(ctx).inflate(com.mihubx.app.R.layout.mihubx_player_view, null, false) as PlayerView).apply {
                     isFocusable = false
                     isFocusableInTouchMode = false
-                    player = exoPlayer
+                    this.player = exoPlayer
                 }
             },
             modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { controls = true } },
