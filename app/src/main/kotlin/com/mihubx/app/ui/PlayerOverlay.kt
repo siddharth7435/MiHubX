@@ -71,7 +71,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.key.nativeKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -304,14 +303,12 @@ fun PlayerOverlay(
                         true
                     }
                     Key.DirectionUp, Key.DirectionDown -> { controls = true; false }
-                    else -> when (event.nativeKeyEvent.keyCode) {
-                        android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { if (player.isPlaying) player.pause() else player.play(); controls = true; true }
-                        android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> { player.play(); controls = true; true }
-                        android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> { player.pause(); controls = true; true }
-                        android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> { controls = true; seekBy(player, -10_000L); true }
-                        android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { controls = true; seekBy(player, 30_000L); true }
-                        else -> false
-                    }
+                    Key.MediaPlayPause -> { if (player.isPlaying) player.pause() else player.play(); controls = true; true }
+                    Key.MediaPlay -> { player.play(); controls = true; true }
+                    Key.MediaPause -> { player.pause(); controls = true; true }
+                    Key.MediaRewind -> { controls = true; seekBy(player, -10_000L); true }
+                    Key.MediaFastForward -> { controls = true; seekBy(player, 30_000L); true }
+                    else -> false
                 }
             },
     ) {
