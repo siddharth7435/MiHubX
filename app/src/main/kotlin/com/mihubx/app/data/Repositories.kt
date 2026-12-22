@@ -99,6 +99,10 @@ data class ProviderPreset(
 
 val providerPresets = listOf(
     ProviderPreset(
+        "Comet | ElfHosted", "https://comet.elfhosted.com/manifest.json", null,
+        "Torrent/debrid stream search for IMDb/Kitsu IDs; manifest has no catalogs. Torrent hashes still need a torrent engine; this manifest does not establish that results are free or directly playable.",
+    ),
+    ProviderPreset(
         "Cinemeta", "https://v3-cinemeta.strem.io/manifest.json", null,
         "Official metadata and catalog source for movies/series. Does not provide streams; install for discovery, not playback.",
     ),
@@ -113,6 +117,42 @@ val providerPresets = listOf(
     ProviderPreset(
         "OpenSubtitles v3", "https://opensubtitles-v3.strem.io/manifest.json", null,
         "Official Stremio-compatible subtitle add-on; does not provide video streams.",
+    ),
+    ProviderPreset(
+        "MediaFusion | ElfHosted", "https://mediafusion.elfhosted.com/manifest.json", null,
+        "Advertises torrent/debrid streams and metadata for IMDb, TMDB, TVDB and other IDs. Its manifest has no catalog entries; hash-only results need a torrent engine.",
+    ),
+    ProviderPreset(
+        "TorrentsDB", "https://torrentsdb.com/manifest.json", null,
+        "Manifest describes torrent-indexer results and optional debrid integrations for IMDb/Kitsu IDs. Hash-only results need a torrent engine; link availability and rights are provider-dependent.",
+    ),
+    ProviderPreset(
+        "Orion", "https://5a0d1888fa64-orion.baby-beamup.club/manifest.json", null,
+        "Requires Orion configuration/API key. Manifest advertises torrent, Usenet and hoster links; MiHubX does not configure Orion automatically, and torrent hashes need an engine.",
+    ),
+    ProviderPreset(
+        "CineTorrent", "https://150203dd784e-cinetorrent-addon.baby-beamup.club/manifest.json", null,
+        "Manifest advertises multilingual torrent streams for IMDb IDs; it says series support is still coming. Torrent hashes need an engine.",
+    ),
+    ProviderPreset(
+        "Debrid Search", "https://68d69db7dc40-debrid-search.baby-beamup.club/manifest.json", null,
+        "Searches a user's debrid cloud; the manifest requires configuration and IMDb IDs. MiHubX does not configure the debrid account for you.",
+    ),
+    ProviderPreset(
+        "StreamX", "https://streamx.electron.al/manifest.json", null,
+        "Manifest advertises filtered torrent results and optional TorBox/Real-Debrid support for IMDb IDs. Torrent hashes need an engine; configuration/availability may vary.",
+    ),
+    ProviderPreset(
+        "Intelligent Debrid Search", "https://intell-debridsearch.nepiraw.com/manifest.json", null,
+        "Searches the user's debrid cloud and advertises search/skip catalog extras. Configuration is required; this is not a standalone torrent engine.",
+    ),
+    ProviderPreset(
+        "Showbox", "https://showbox.codiv.dpdns.org/manifest.json", null,
+        "Manifest advertises direct HTTP streams for IMDb IDs, not torrents. MiHubX currently blocks cleartext HTTP, so these links may not play.",
+    ),
+    ProviderPreset(
+        "NoTorrent", "https://addon.notorrent2.workers.dev/manifest.json", null,
+        "Manifest advertises catalog/stream resources for IMDb and tmdb_ IDs; its listed catalogs do not declare a search extra. Results are third-party claims and are not verified by the manifest.",
     ),
     ProviderPreset(
         "Webtor.io", "https://webtor.io/stremio/manifest.json", null,

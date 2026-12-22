@@ -398,9 +398,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             manifest.catalogs.filter { catalog ->
                 catalog.extra.any { it.name.equals("search", true) } &&
                     catalog.type in when (mode) {
-                        "movie" -> setOf("movie")
-                        "tv" -> setOf("series", "tv")
-                        else -> setOf("movie", "series", "tv")
+                        "movie" -> setOf("movie", "other")
+                        "tv" -> setOf("series", "tv", "other")
+                        else -> setOf("movie", "series", "tv", "other")
                     } &&
                     manifest.supports("catalog", catalog.type) &&
                     catalog.extra.none { it.required && !it.name.equals("search", true) && !it.name.equals("skip", true) } &&
@@ -416,8 +416,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val metas = runCatchingCancellable {
                     graph.addonRepository.getCatalog(entity, catalog.type, catalog.id, extra)
                 }.getOrDefault(emptyList())
-                metas.take(40).mapNotNull { it.toMediaRef(entity.providerKey) } to
-                    (catalog.extra.any { it.name.equals("skip", true) } && metas.size >= 20)
+                val converted = metas.take(40).mapNotNull { it.toMediaRef(entity.providerKey) }
+                val typed = when (mode) {
+                    "movie" -> converted.filter { it.mediaType == "movie" }
+                    "tv" -> converted.filter { it.mediaType == "tv" }
+                    else -> converted
+                }
+                typed to (catalog.extra.any { it.name.equals("skip", true) } && metas.size >= 20)
             } }.awaitAll()
         }
         return AddonCatalogSearch(results.flatMap { it.first }, results.any { it.second }, specs.size)
