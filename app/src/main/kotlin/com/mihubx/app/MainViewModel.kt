@@ -71,6 +71,8 @@ data class AppUiState(
     val searchBusy: Boolean = false,
     val details: DetailState? = null,
     val episodeRows: List<com.mihubx.app.data.TmdbEpisode> = emptyList(),
+    val episodeLoading: Boolean = false,
+    val episodeError: String? = null,
     val playerUrl: String? = null,
     val playerTitle: String = "",
     val playerProgressId: String = "",
@@ -82,6 +84,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as MiHubXApplication).graph
     private var searchJob: Job? = null
     private var searchRequestId = 0L
+    private var detailsJob: Job? = null
+    private var detailsRequestId = 0L
+    private var episodeRequestId = 0L
+    private var streamRequestId = 0L
     private val _state = MutableStateFlow(AppUiState(tmdbConfigured = !graph.secureStore.getTmdbToken().isNullOrBlank()))
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
@@ -284,50 +290,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openDetails(item: MediaRef) {
-        _state.update { it.copy(details = DetailState(item), episodeRows = emptyList()) }
-        viewModelScope.launch {
+        detailsJob?.cancel()
+        val requestId = ++detailsRequestId
+        episodeRequestId++
+        streamRequestId++
+        _state.update { it.copy(details = DetailState(item), episodeRows = emptyList(), episodeLoading = false, episodeError = null) }
+        detailsJob = viewModelScope.launch {
             val providers = graph.database.addons().enabled()
             var details: TmdbDetails? = null
             if (item.tmdbId != null && !graph.secureStore.getTmdbToken().isNullOrBlank()) {
                 runCatching { graph.tmdbRepository.details(item) }.onSuccess { details = it }
             }
+            if (requestId != detailsRequestId) return@launch
             if (details == null && item.providerId != null) {
                 val entity = providers.firstOrNull { it.providerKey == item.providerId }
                 val id = item.imdbId ?: item.contentId
                 if (entity != null && id != null) {
-                    runCatching { graph.addonRepository.getMeta(entity, stremioType(item.mediaType), id) }.getOrNull()?.let { meta ->
-                        val title = meta.get("name")?.asString ?: item.title
-                        _state.update { state -> state.copy(details = state.details?.copy(item = item.copy(title = title, overview = meta.get("description")?.asString ?: item.overview), loading = true)) }
+                    val meta = runCatching { graph.addonRepository.getMeta(entity, stremioType(item.mediaType), id) }.getOrNull()
+                    if (requestId != detailsRequestId) return@launch
+                    meta?.let {
+                        val title = it.get("name")?.asString ?: item.title
+                        _state.update { state -> state.copy(details = state.details?.copy(item = item.copy(title = title, overview = it.get("description")?.asString ?: item.overview), loading = true)) }
                     }
                 }
             }
+            if (requestId != detailsRequestId) return@launch
             val enriched = details?.toMediaRef() ?: item
-            _state.update { it.copy(details = DetailState(enriched, details, loading = true)) }
-            if (details != null && details?.seasons?.isNotEmpty() == true) loadEpisodes(details!!.id, details!!.seasons.first().seasonNumber)
-            loadStreams(enriched, details, 1, 1)
+            val initialSeason = details?.seasons?.firstOrNull { it.seasonNumber > 0 }?.seasonNumber ?: 1
+            _state.update {
+                it.copy(
+                    details = DetailState(enriched, details, loading = true, selectedSeason = initialSeason),
+                    episodeRows = emptyList(), episodeLoading = false, episodeError = null,
+                )
+            }
+            if (details != null && details?.seasons?.any { it.seasonNumber > 0 } == true) {
+                loadEpisodes(details!!.id, initialSeason)
+            }
+            loadStreams(enriched, details, initialSeason, 1)
         }
     }
 
     private suspend fun loadEpisodes(tmdbId: Long, season: Int) {
-        runCatching { graph.tmdbRepository.episodes(tmdbId, season) }.onSuccess { episodes ->
-            _state.update { current -> current.copy(episodeRows = episodes) }
+        val requestId = ++episodeRequestId
+        _state.update { it.copy(episodeRows = emptyList(), episodeLoading = true, episodeError = null) }
+        val result = runCatching { graph.tmdbRepository.episodes(tmdbId, season) }
+        if (requestId != episodeRequestId) return
+        val active = _state.value.details
+        if (active == null || active.details?.id != tmdbId || active.selectedSeason != season) return
+        result.onSuccess { episodes ->
+            _state.update { it.copy(episodeRows = episodes, episodeLoading = false, episodeError = null) }
+        }.onFailure { error ->
+            _state.update { it.copy(episodeRows = emptyList(), episodeLoading = false, episodeError = error.message?.take(140) ?: "Could not load episodes") }
         }
     }
 
     fun selectSeason(season: Int) {
         val detail = _state.value.details ?: return
-        _state.update { it.copy(details = detail.copy(selectedSeason = season, selectedEpisode = 1), episodeRows = emptyList()) }
+        if (season == detail.selectedSeason) return
+        _state.update {
+            it.copy(
+                details = detail.copy(selectedSeason = season, selectedEpisode = 1),
+                episodeRows = emptyList(), episodeLoading = detail.details != null, episodeError = null,
+            )
+        }
         detail.details?.let { tmdb -> viewModelScope.launch { loadEpisodes(tmdb.id, season) } }
         loadStreams(detail.item, detail.details, season, 1)
     }
 
     fun selectEpisode(episode: Int) {
         val detail = _state.value.details ?: return
+        if (episode == detail.selectedEpisode && detail.loading) return
         _state.update { it.copy(details = detail.copy(selectedEpisode = episode)) }
         loadStreams(detail.item, detail.details, detail.selectedSeason, episode)
     }
 
     private fun loadStreams(item: MediaRef, details: TmdbDetails?, season: Int, episode: Int, autoPlay: Boolean = false) {
+        val requestId = ++streamRequestId
         _state.update { it.copy(details = it.details?.copy(loading = true, error = null, streams = emptyList())) }
         viewModelScope.launch {
             val providers = graph.database.addons().enabled()
@@ -350,6 +388,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .sortedWith(compareByDescending<StreamChoice> { it.advisoryRank })
             val failures = outcomes.count { it.second.isFailure }
             val playable = unique.count { it.playableUrl != null }
+            if (requestId != streamRequestId) return@launch
+            val activeDetail = _state.value.details
+            if (activeDetail == null || activeDetail.item.key != item.key || activeDetail.selectedSeason != season || activeDetail.selectedEpisode != episode) return@launch
             val diagnostic = when {
                 providers.isEmpty() -> "No add-ons are enabled. Install and enable a provider that advertises the stream resource."
                 id == null -> "No usable content ID is available for stream lookup. Add an IMDb ID or select an item with a supported provider ID."
@@ -419,7 +460,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closePlayer() = _state.update { it.copy(playerUrl = null, playerProgressId = "", playerSubtitles = emptyList()) }
-    fun closeDetails() = _state.update { it.copy(details = null, episodeRows = emptyList()) }
+    fun closeDetails() {
+        detailsJob?.cancel()
+        detailsRequestId++
+        episodeRequestId++
+        streamRequestId++
+        _state.update { it.copy(details = null, episodeRows = emptyList(), episodeLoading = false, episodeError = null) }
+    }
 
     fun toggleLibrary(item: MediaRef) {
         viewModelScope.launch(Dispatchers.IO) {

@@ -120,12 +120,9 @@ fun MiHubXUi(viewModel: MainViewModel) {
 
     BoxWithConstraints(
         Modifier.fillMaxSize().background(Ink).onPreviewKeyEvent { event ->
-            if (event.type == KeyEventType.KeyDown && event.key == Key.Back) {
-                when {
-                    state.playerUrl != null -> { viewModel.closePlayer(); true }
-                    state.details != null -> { viewModel.closeDetails(); true }
-                    else -> false
-                }
+            if (event.type == KeyEventType.KeyDown && event.key == Key.Back && state.playerUrl == null && state.details != null) {
+                viewModel.closeDetails()
+                true
             } else false
         },
     ) {
@@ -142,7 +139,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 modifier = Modifier.fillMaxSize(),
             )
             state.details != null -> DetailsOverlay(
-                state.details!!, state.episodeRows, state.library, viewModel, Modifier.fillMaxSize(),
+                state.details!!, state.episodeRows, state.episodeLoading, state.episodeError, state.library, viewModel, Modifier.fillMaxSize(),
             )
             phoneLayout -> Column(Modifier.fillMaxSize()) {
                 Row(
@@ -499,7 +496,13 @@ private fun LibraryScreen(items: List<MediaRef>, vm: MainViewModel, modifier: Mo
 
 @Composable
 private fun DetailsOverlay(
-    detail: com.mihubx.app.data.DetailState, episodes: List<com.mihubx.app.data.TmdbEpisode>, library: List<MediaRef>, vm: MainViewModel, modifier: Modifier,
+    detail: com.mihubx.app.data.DetailState,
+    episodes: List<com.mihubx.app.data.TmdbEpisode>,
+    episodeLoading: Boolean,
+    episodeError: String?,
+    library: List<MediaRef>,
+    vm: MainViewModel,
+    modifier: Modifier,
 ) {
     val metadata = detail.details
     val seasons = metadata?.seasons.orEmpty()
@@ -560,17 +563,41 @@ private fun DetailsOverlay(
                 if (directors.isNotEmpty()) Text("Directed by ${directors.joinToString { it.name }}", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(bottom = 14.dp))
             }
             if (seasons.isNotEmpty()) {
-                Text("SEASONS & EPISODES", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(9.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("SEASONS & EPISODES", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    Text("S${detail.selectedSeason} · ${episodes.size} EPISODES", color = Brass, fontSize = 9.sp, letterSpacing = 1.sp)
+                }
+                Spacer(Modifier.height(10.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(seasons.filter { it.seasonNumber > 0 }, key = { it.id }) { season ->
-                        ActionChip("Season ${season.seasonNumber}", selected = season.seasonNumber == detail.selectedSeason, onClick = { vm.selectSeason(season.seasonNumber) })
+                        ActionChip(
+                            "SEASON ${season.seasonNumber}",
+                            selected = season.seasonNumber == detail.selectedSeason,
+                            onClick = { vm.selectSeason(season.seasonNumber) },
+                        )
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(episodes, key = { it.id }) { episode ->
-                        ActionChip("${episode.episodeNumber}. ${episode.name ?: "Episode"}", selected = episode.episodeNumber == detail.selectedEpisode, onClick = { vm.selectEpisode(episode.episodeNumber) })
+                Spacer(Modifier.height(10.dp))
+                Text("Choose an episode to load its available sources.", color = Muted, fontSize = 11.sp)
+                Spacer(Modifier.height(7.dp))
+                when {
+                    episodeLoading -> StatusLine("Loading episodes…")
+                    episodeError != null -> StatusLine(episodeError, warning = true)
+                    episodes.isEmpty() -> StatusLine("No episodes were returned for this season.")
+                    else -> LazyRow(
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 5.dp, horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        items(episodes, key = { it.id }) { episode ->
+                            EpisodeCard(
+                                episode = episode,
+                                selected = episode.episodeNumber == detail.selectedEpisode,
+                                fallbackPoster = item.posterUrl,
+                                onClick = { vm.selectEpisode(episode.episodeNumber) },
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(18.dp))
@@ -615,6 +642,54 @@ private fun DetailsOverlay(
         }
     }
 }
+}
+
+@Composable
+private fun EpisodeCard(
+    episode: com.mihubx.app.data.TmdbEpisode,
+    selected: Boolean,
+    fallbackPoster: String?,
+    onClick: () -> Unit,
+) {
+    val compact = LocalConfiguration.current.screenWidthDp < 600
+    var focused by remember(episode.id) { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        if (focused) 1.035f else 1f,
+        animationSpec = androidx.compose.animation.core.spring(dampingRatio = .78f, stiffness = 420f),
+        label = "episode-focus",
+    )
+    val shape = RoundedCornerShape(14.dp)
+    val stillUrl = episode.stillPath?.let { "https://image.tmdb.org/t/p/w500$it" } ?: fallbackPoster
+    Column(
+        Modifier.width(if (compact) 194.dp else 232.dp).graphicsLayer(scaleX = scale, scaleY = scale)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(shape)
+            .background(Panel)
+            .border(if (focused || selected) 2.dp else 1.dp, if (focused) Brass else if (selected) Brass.copy(alpha = .75f) else Line, shape)
+            .clickable(onClick = onClick).focusable(),
+    ) {
+        Box(Modifier.fillMaxWidth().height(if (compact) 100.dp else 122.dp).background(PanelRaised)) {
+            stillUrl?.let {
+                AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC090B10)))))
+            Text(
+                "EPISODE ${episode.episodeNumber.toString().padStart(2, '0')}",
+                color = Brass,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.1.sp,
+                modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 11.dp, vertical = 9.dp),
+            )
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(episode.name?.takeIf(String::isNotBlank) ?: "Episode ${episode.episodeNumber}", color = Paper, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            episode.overview?.takeIf(String::isNotBlank)?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, color = Muted, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
 }
 
 @Composable

@@ -7,7 +7,7 @@
 
 ## Implemented
 
-- Full-screen Media3/ExoPlayer playback with play/pause, seek bar, ±10/30 second seeks, buffering indicator, retry after a playback error, playback-speed control, and fit/zoom/stretch sizing.
+- Full-screen Media3/ExoPlayer playback with play/pause, seek bar, ±10/30 second seeks, silent buffering (no on-screen buffering overlay), retry after a playback error, playback-speed control, and fit/zoom/stretch sizing.
 - Audio track selection; embedded and externally supplied subtitle track selection; language preference persistence; subtitle on/off; item-scoped subtitle delay adjustment (±500 ms steps, bounded to ±30 s).
 - Subtitle delay is applied at the Media3 text renderer, so it affects decoded embedded and side-loaded tracks without replacing the media item.
 - Playback position is saved locally under a hash of the title and source URL and restored when that same source is played again. Playback speed, aspect preference and subtitle delay are also remembered; playback pauses when the app backgrounds and the player releases on exit.

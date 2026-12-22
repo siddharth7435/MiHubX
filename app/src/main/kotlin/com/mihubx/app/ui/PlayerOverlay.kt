@@ -8,10 +8,12 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,7 +47,6 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -56,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -195,17 +197,22 @@ fun PlayerOverlay(
     }
 
     var tracks by remember(player) { mutableStateOf(player.currentTracks) }
-    var playerState by remember(player) { mutableStateOf(player.playbackState) }
+    var playbackState by remember(player) { mutableStateOf(player.playbackState) }
     var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
     var position by remember(player) { mutableStateOf(0L) }
     var duration by remember(player) { mutableStateOf(0L) }
-    var bufferedPosition by remember(player) { mutableStateOf(0L) }
     var seekable by remember(player) { mutableStateOf(player.isCurrentMediaItemSeekable) }
     var error by remember { mutableStateOf<String?>(null) }
     var seekMessage by remember(url) { mutableStateOf<String?>(null) }
     var panel by remember { mutableStateOf<String?>(null) }
     var controls by remember { mutableStateOf(true) }
     var playerControlFocused by remember { mutableStateOf(false) }
+    var panelReturnRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    val panelFocusRequester = remember { FocusRequester() }
+    val infoFocusRequester = remember { FocusRequester() }
+    val audioFocusRequester = remember { FocusRequester() }
+    val subtitleFocusRequester = remember { FocusRequester() }
+    val syncFocusRequester = remember { FocusRequester() }
     var scrubbing by remember { mutableStateOf(false) }
     var scrubMs by remember { mutableStateOf(0L) }
     var speed by remember(player) { mutableStateOf(savedSpeed) }
@@ -216,13 +223,28 @@ fun PlayerOverlay(
     var entered by remember(url) { mutableStateOf(false) }
     val enterProgress by animateFloatAsState(if (entered) 1f else 0f, animationSpec = tween(180), label = "player-enter")
     LaunchedEffect(url) { entered = true }
+    BackHandler(enabled = panel != null) { panel = null }
+    LaunchedEffect(panel) {
+        if (panel != null) {
+            controls = true
+            withFrameNanos { }
+            runCatching { panelFocusRequester.requestFocus() }
+        } else {
+            val requester = panelReturnRequester
+            if (requester != null) {
+                withFrameNanos { }
+                runCatching { requester.requestFocus() }
+                panelReturnRequester = null
+            }
+        }
+    }
 
     DisposableEffect(player, playbackKey) {
         var resumeApplied = savedPosition <= 10_000L
         val listener = object : Player.Listener {
             override fun onTracksChanged(tracksNow: Tracks) { tracks = tracksNow }
             override fun onPlaybackStateChanged(state: Int) {
-                playerState = state
+                playbackState = state
                 if (state == Player.STATE_READY && !resumeApplied) {
                     if (player.duration > savedPosition + 10_000L) player.seekTo(savedPosition)
                     else prefs.edit().remove("position_$playbackKey").apply()
@@ -263,9 +285,8 @@ fun PlayerOverlay(
         while (isActive) {
             position = player.currentPosition.coerceAtLeast(0L)
             duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
-            bufferedPosition = player.bufferedPosition.coerceAtLeast(position)
             seekable = player.isCurrentMediaItemSeekable
-            playerState = player.playbackState
+            playbackState = player.playbackState
             isPlaying = player.isPlaying
             if (duration > 0 && position > 10_000L && position < duration - 10_000L &&
                 (position - lastPersistedPosition >= 5_000L || position < lastPersistedPosition)
@@ -277,8 +298,12 @@ fun PlayerOverlay(
         }
     }
     LaunchedEffect(player) { runCatching { focusRequester.requestFocus() } }
-    LaunchedEffect(controls, isPlaying, panel) {
-        if (controls && isPlaying && panel == null) { delay(6_000); controls = false }
+    LaunchedEffect(controls, isPlaying, playbackState, panel) {
+        val playbackCanAutoHide = isPlaying || playbackState == Player.STATE_BUFFERING
+        if (controls && playbackCanAutoHide && panel == null) {
+            delay(6_000)
+            controls = false
+        }
     }
 
     Box(
@@ -303,6 +328,7 @@ fun PlayerOverlay(
                         true
                     }
                     Key.DirectionUp, Key.DirectionDown -> { controls = true; false }
+                    Key.Back -> if (panel != null) { panel = null; true } else { onClose(); true }
                     Key.MediaPlayPause -> { if (player.isPlaying) player.pause() else player.play(); controls = true; true }
                     Key.MediaPlay -> { player.play(); controls = true; true }
                     Key.MediaPause -> { player.pause(); controls = true; true }
@@ -318,17 +344,6 @@ fun PlayerOverlay(
             modifier = Modifier.fillMaxSize().clickable { controls = true },
             update = { it.player = exoPlayer; it.resizeMode = aspects[aspect].first },
         )
-        if (playerState == Player.STATE_BUFFERING) {
-            Column(
-                Modifier.align(Alignment.Center).background(PlayerPanel, RoundedCornerShape(18.dp)).padding(horizontal = 22.dp, vertical = 17.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                CircularProgressIndicator(Modifier.size(38.dp), color = PlayerGold, strokeWidth = 3.dp)
-                Spacer(Modifier.height(10.dp))
-                Text("BUFFERING · ${((bufferedPosition - position).coerceAtLeast(0L) / 1000L)}s BUFFERED", color = Color.White, fontSize = 10.sp, letterSpacing = 1.sp)
-            }
-        }
-
         if (controls) {
             Column(
                 Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent, Color.Transparent, Color(0xE6000000)))),
@@ -341,7 +356,11 @@ fun PlayerOverlay(
                         Text(title, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (savedPosition > 10_000L) Text("Resume ${timeText(savedPosition)}", color = PlayerGold, fontSize = 10.sp)
                     }
-                    PlayerIconControl(Icons.Filled.Info, "INFO", onClick = { panel = if (panel == "info") null else "info" }, onFocused = { playerControlFocused = it })
+                    PlayerIconControl(
+                        Icons.Filled.Info, "INFO",
+                        onClick = { panelReturnRequester = infoFocusRequester; panel = "info" },
+                        onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(infoFocusRequester),
+                    )
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom = if (compact) 8.dp else 20.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     PlayerIconControl(Icons.Filled.Replay10, "−10 SEC", enabled = seekable, onClick = { seekMessage = if (seekBy(player, -10_000L)) null else "This source does not support seeking." }, onFocused = { playerControlFocused = it })
@@ -372,9 +391,21 @@ fun PlayerOverlay(
                         Text(if (duration > 0) timeText(duration) + if (seekable) "" else " · NOT SEEKABLE" else "LIVE / UNKNOWN", color = Color.White.copy(alpha = .8f), fontSize = 10.sp)
                     }
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PlayerIconControl(Icons.Filled.GraphicEq, "AUDIO", onClick = { panel = if (panel == "audio") null else "audio" }, onFocused = { playerControlFocused = it })
-                        PlayerIconControl(Icons.Filled.ClosedCaption, "SUBS", onClick = { panel = if (panel == "text") null else "text" }, onFocused = { playerControlFocused = it })
-                        PlayerIconControl(Icons.Filled.Sync, "SYNC ${delayText(delayUs.get())}", onClick = { panel = if (panel == "sync") null else "sync" }, onFocused = { playerControlFocused = it })
+                        PlayerIconControl(
+                            Icons.Filled.GraphicEq, "AUDIO",
+                            onClick = { panelReturnRequester = audioFocusRequester; panel = "audio" },
+                            onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(audioFocusRequester),
+                        )
+                        PlayerIconControl(
+                            Icons.Filled.ClosedCaption, "SUBS",
+                            onClick = { panelReturnRequester = subtitleFocusRequester; panel = "text" },
+                            onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(subtitleFocusRequester),
+                        )
+                        PlayerIconControl(
+                            Icons.Filled.Sync, "SYNC ${delayText(delayUs.get())}",
+                            onClick = { panelReturnRequester = syncFocusRequester; panel = "sync" },
+                            onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(syncFocusRequester),
+                        )
                         PlayerIconControl(Icons.Filled.Speed, "${speed}×", onFocused = { playerControlFocused = it }, onClick = {
                             val rates = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
                             speed = rates[(rates.indexOf(speed).coerceAtLeast(0) + 1) % rates.size]
@@ -393,7 +424,7 @@ fun PlayerOverlay(
         panel?.let { selectedPanel ->
             PlayerOptionsPanel(
                 panel = selectedPanel, tracks = tracks, player = player, prefs = prefs, delayUs = delayUs,
-                playbackKey = playbackKey, onClose = { panel = null },
+                playbackKey = playbackKey, onClose = { panel = null }, panelFocusRequester = panelFocusRequester,
                 modifier = Modifier.align(Alignment.Center).fillMaxWidth(if (compact) .94f else .72f),
             )
         }
@@ -408,12 +439,13 @@ private fun PlayerIconControl(
     prominent: Boolean = false,
     enabled: Boolean = true,
     onFocused: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.06f else 1f, animationSpec = tween(120), label = "player-control-focus")
     val shape = RoundedCornerShape(if (prominent) 18.dp else 12.dp)
     Column(
-        Modifier.width(if (prominent) 82.dp else 68.dp).graphicsLayer(scaleX = scale, scaleY = scale)
+        modifier.width(if (prominent) 82.dp else 68.dp).graphicsLayer(scaleX = scale, scaleY = scale)
             .onFocusChanged { focused = it.isFocused; onFocused(it.isFocused) }
             .clip(shape)
             .background(if (prominent) Color(0xDDFFFFFF) else Color(0x66181D26))
@@ -442,14 +474,17 @@ private fun PlayerIconControl(
 @Composable
 private fun PlayerOptionsPanel(
     panel: String, tracks: Tracks, player: ExoPlayer, prefs: SharedPreferences, delayUs: AtomicLong,
-    playbackKey: String, onClose: () -> Unit, modifier: Modifier,
+    playbackKey: String, onClose: () -> Unit, panelFocusRequester: FocusRequester, modifier: Modifier,
 ) {
     val type = when (panel) { "audio" -> C.TRACK_TYPE_AUDIO; "text" -> C.TRACK_TYPE_TEXT; else -> C.TRACK_TYPE_UNKNOWN }
     val options = if (type == C.TRACK_TYPE_UNKNOWN) emptyList() else trackOptions(tracks, type)
-    Column(modifier.heightIn(max = 430.dp).background(PlayerPanel, RoundedCornerShape(18.dp)).padding(14.dp)) {
+    Column(modifier.heightIn(max = 430.dp).focusGroup().background(PlayerPanel, RoundedCornerShape(18.dp)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(when (panel) { "audio" -> "AUDIO TRACKS"; "text" -> "SUBTITLE TRACKS"; "sync" -> "SUBTITLE SYNC"; else -> "PLAYBACK INFORMATION" }, color = PlayerGold, fontSize = 11.sp)
-            Spacer(Modifier.weight(1f)); PlayerIconControl(Icons.Filled.Close, "CLOSE", onClick = onClose)
+            Spacer(Modifier.weight(1f)); PlayerIconControl(
+                Icons.Filled.Close, "CLOSE", onClick = onClose,
+                modifier = Modifier.focusRequester(panelFocusRequester),
+            )
         }
         Spacer(Modifier.height(8.dp))
         when (panel) {
@@ -504,8 +539,13 @@ private fun PlayerOptionsPanel(
 
 @Composable
 private fun TrackOptionRow(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(if (selected) Color(0x3324A17A) else Color.Transparent, RoundedCornerShape(8.dp))
-        .clickable(enabled = enabled, onClick = onClick).focusable().padding(horizontal = 9.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(8.dp)
+    Row(Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
+        .background(if (selected) Color(0x3324A17A) else if (focused) Color(0x4424A17A) else Color.Transparent, shape)
+        .border(if (focused) 2.dp else 1.dp, if (focused) PlayerGold else Color.Transparent, shape)
+        .clickable(enabled = enabled, onClick = onClick).focusable(enabled = enabled)
+        .padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = if (enabled) Color.White else Color.White.copy(alpha = .45f), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
