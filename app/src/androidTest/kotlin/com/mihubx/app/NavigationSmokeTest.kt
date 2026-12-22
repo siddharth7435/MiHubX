@@ -1,6 +1,5 @@
 package com.mihubx.app
 
-import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -27,7 +26,7 @@ class NavigationSmokeTest {
 
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
-        compose.onNodeWithText("You're already at Home.").assertExists()
+        compose.onNodeWithText("You're already at Home.").assertTextEquals("You're already at Home.")
     }
 
     @Test
