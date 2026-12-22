@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Uri
+import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.ClosedCaption
@@ -126,7 +128,7 @@ fun PlayerOverlay(
     resumePositionMs: Long?,
     streamChoices: List<StreamChoice>,
     currentStream: StreamChoice?,
-    onSourceReady: (StreamChoice, seekable: Boolean, actualHeight: Int, languageMismatch: Boolean, positionMs: Long) -> Unit,
+    onSourceReady: (StreamChoice, seekable: Boolean, hasVideoTrack: Boolean, actualHeight: Int, languageMismatch: Boolean, positionMs: Long) -> Unit,
     onSourceFailed: (StreamChoice, positionMs: Long) -> Unit,
     onClose: () -> Unit,
     onNextEpisode: () -> Unit,
@@ -242,9 +244,6 @@ fun PlayerOverlay(
     var aspect by remember(playbackKey) { mutableStateOf(prefs.getInt("aspect_$playbackKey", 0).coerceIn(0, 2)) }
     val aspects = listOf(AspectRatioFrameLayout.RESIZE_MODE_FIT to "FIT", AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "ZOOM", AspectRatioFrameLayout.RESIZE_MODE_FILL to "STRETCH")
     val compact = LocalConfiguration.current.screenWidthDp < 760
-    var entered by remember(url) { mutableStateOf(false) }
-    val enterProgress by animateFloatAsState(if (entered) 1f else 0f, animationSpec = tween(180), label = "player-enter")
-    LaunchedEffect(url) { entered = true }
     BackHandler(enabled = panel != null) { panel = null }
     LaunchedEffect(panel) {
         if (panel != null) {
@@ -277,11 +276,13 @@ fun PlayerOverlay(
                     }
                     val preferredLanguage = (preferredAudio ?: "hi").lowercase().substringBefore('-')
                     val languageMismatch = audioLanguages.isNotEmpty() && audioLanguages.none { it.startsWith(preferredLanguage) }
-                    val actualHeight = currentTracks.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
-                        (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it).height }
-                    }.maxOrNull() ?: 0
+                    val selectedVideoFormats = currentTracks.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
+                        (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it) }
+                    }
+                    val hasVideoTrack = selectedVideoFormats.isNotEmpty()
+                    val actualHeight = selectedVideoFormats.maxOfOrNull { it.height } ?: 0
                     currentStream?.let {
-                        onSourceReady(it, player.isCurrentMediaItemSeekable, actualHeight, languageMismatch, player.currentPosition.coerceAtLeast(0L))
+                        onSourceReady(it, player.isCurrentMediaItemSeekable, hasVideoTrack, actualHeight, languageMismatch, player.currentPosition.coerceAtLeast(0L))
                     }
                 }
                 if (state == Player.STATE_READY && !resumeApplied) {
@@ -371,8 +372,7 @@ fun PlayerOverlay(
     }
 
     Box(
-        modifier.fillMaxSize().graphicsLayer(alpha = enterProgress, scaleX = .985f + .015f * enterProgress, scaleY = .985f + .015f * enterProgress)
-            .background(Color.Black).focusable()
+        modifier.fillMaxSize().background(Color.Black).focusable()
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
@@ -421,10 +421,31 @@ fun PlayerOverlay(
     ) {
         val exoPlayer = player
         AndroidView(
-            factory = { ctx -> PlayerView(ctx).apply { useController = false; setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER); isFocusable = false; isFocusableInTouchMode = false; keepScreenOn = true; this.player = exoPlayer } },
+            factory = { ctx ->
+                (LayoutInflater.from(ctx).inflate(com.mihubx.app.R.layout.mihubx_player_view, null, false) as PlayerView).apply {
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    player = exoPlayer
+                }
+            },
             modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { controls = true } },
             update = { it.player = exoPlayer; it.resizeMode = aspects[aspect].first },
         )
+        if (playbackState == Player.STATE_BUFFERING) {
+            Row(
+                Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp))
+                    .background(Color(0x88000000)).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    color = PlayerRed,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text("BUFFERING · ${timeText(position)}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
         if (controls) {
             Column(
                 Modifier.fillMaxSize().background(

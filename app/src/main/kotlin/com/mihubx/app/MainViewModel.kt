@@ -586,6 +586,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value
         val detail = current.details ?: return
         if (progressId.isBlank() || (current.playerProgressId.isNotBlank() && current.playerProgressId != progressId)) return
+        if (current.playerUrl != null) _state.update { it.copy(playerResumePositionMs = positionMs.coerceAtLeast(0L)) }
         if (durationMs <= 0L) return
         if (positionMs >= durationMs - 15_000L) {
             _state.update { it.copy(continueWatching = continueStore.remove(progressId)) }
@@ -613,6 +614,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playBestStream() {
+        // Failures are scoped to one automatic fallback chain, not forever; a new user retry
+        // starts with every advertised candidate eligible again.
+        failedPlaybackSources.clear()
         val state = _state.value
         val best = state.details?.streams?.firstOrNull { it.isPlayable && it.sourceIdentity() !in failedPlaybackSources }
         if (best == null) {
@@ -642,11 +646,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _state.update {
             it.copy(
-                playerUrl = null,
-                playerStream = null,
-                playerSubtitles = emptyList(),
                 playbackStarting = true,
-                playbackStatus = "Connecting to BitTorrent peers and fetching metadata… This can take up to two minutes. Your IP is visible to peers.",
+                playbackStatus = "Connecting to BitTorrent peers and fetching metadata… Waiting up to one minute for peers and torrent metadata. Your IP is visible to peers.",
                 toast = null,
             )
         }
@@ -658,20 +659,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (result.isFailure) runCatching { TorrentPlayback.stop() }
             withContext(Dispatchers.Main) {
                 if (requestId != playbackRequestId) return@withContext
-                result.onSuccess { localUrl -> activatePlayer(choice, localUrl, resumePositionMs) }
-                    .onFailure { error ->
-                        val reason = error.message?.take(160) ?: "no peers or metadata"
+                result.onSuccess { localUrl ->
+                    val previousPosition = if (_state.value.playerUrl != null && _state.value.playerProgressId == "${choice.type}:${choice.mediaId}") {
+                        maxOf(resumePositionMs ?: 0L, _state.value.playerResumePositionMs ?: 0L)
+                    } else resumePositionMs
+                    activatePlayer(choice, localUrl, previousPosition)
+                }.onFailure { error ->
+                    val reason = error.message?.take(160) ?: "no peers or metadata"
+                    val directFallback = if (_state.value.playerUrl == null) {
+                        _state.value.details?.streams.orEmpty()
+                            .filter { it.playableUrl != null && it.sourceIdentity() !in failedPlaybackSources }
+                            .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
+                    } else null
+                    if (directFallback != null) {
+                        _state.update { it.copy(playbackStarting = false, playbackStatus = null, toast = "Torrent unavailable ($reason). Trying a direct stream instead.") }
+                        play(directFallback, resumePositionMs)
+                    } else {
                         _state.update { it.copy(playbackStarting = false, playbackStatus = "Torrent could not start: $reason") }
                     }
+                }
             }
         }
     }
 
-    fun onStreamReady(choice: StreamChoice, seekable: Boolean, actualHeight: Int, languageMismatch: Boolean, positionMs: Long) {
+    fun onStreamReady(choice: StreamChoice, seekable: Boolean, hasVideoTrack: Boolean, actualHeight: Int, languageMismatch: Boolean, positionMs: Long) {
         if (_state.value.playerStream?.sourceIdentity() != choice.sourceIdentity() || choice.playableUrl == null) return
         val torrents = _state.value.details?.streams.orEmpty()
             .filter { it.torrentPlayable && it.sourceIdentity() !in failedPlaybackSources }
         val fallback = when {
+            !hasVideoTrack -> torrents.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
             !seekable -> torrents.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
             languageMismatch -> torrents.filter { it.advisoryRank.language > choice.advisoryRank.language }
                 .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
@@ -682,6 +698,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (fallback != null) {
             failedPlaybackSources += choice.sourceIdentity()
             val reason = when {
+                !hasVideoTrack -> "This source has no selected video track."
                 !seekable -> "This direct source cannot seek."
                 languageMismatch -> "The direct source lacks your preferred audio language."
                 else -> "The direct source is lower resolution than an available torrent."
@@ -705,7 +722,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             remaining.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank }.thenBy { it.playableUrl != null })
         }
         if (next != null) {
-            _state.update { it.copy(toast = "Source failed. Trying ${if (next.torrentPlayable) "a P2P torrent" else "the next source"}…") }
+            _state.update {
+                it.copy(
+                    playerUrl = null,
+                    playerStream = null,
+                    playerSubtitles = emptyList(),
+                    toast = "Source failed. Trying ${if (next.torrentPlayable) "a P2P torrent" else "the next source"}…",
+                )
+            }
             play(next, positionMs)
         } else {
             _state.update { it.copy(toast = "This source failed and there are no untried alternatives.") }

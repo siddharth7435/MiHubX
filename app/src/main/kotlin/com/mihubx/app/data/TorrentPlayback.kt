@@ -32,8 +32,8 @@ import kotlin.math.min
  */
 internal object TorrentPlayback {
     private const val TAG = "MiHubXTorrent"
-    private const val START_TIMEOUT_MS = 120_000L
-    private const val PIECE_TIMEOUT_MS = 180_000L
+    private const val START_TIMEOUT_MS = 60_000L
+    private const val PIECE_TIMEOUT_MS = 45_000L
     private const val READ_AHEAD_BYTES = 16L * 1024 * 1024
     private val lock = Any()
     private val requests = Executors.newCachedThreadPool { task ->
@@ -44,6 +44,7 @@ internal object TorrentPlayback {
     @Volatile private var listener: ServerSocket? = null
     @Volatile private var active: ActiveTorrent? = null
     @Volatile private var alive = false
+    @Volatile private var stopRequested = false
 
     private data class ActiveTorrent(
         val hash: String,
@@ -60,6 +61,7 @@ internal object TorrentPlayback {
 
     /** Adds the magnet, waits for torrent metadata, chooses its video file and returns a local URL. */
     fun prepare(infoHash: String, sources: List<String>, fileIndexHint: Int?): String = synchronized(lock) {
+        stopRequested = false
         val hash = normalizeInfoHash(infoHash) ?: error("This torrent result has an invalid infoHash.")
         val ctx = app ?: error("Torrent engine is not initialized.")
         ensureServer()
@@ -73,8 +75,10 @@ internal object TorrentPlayback {
         val parsed = AddTorrentParams.parseMagnetUri(magnet)
         val wantedHash = parsed.infoHashes.best
         session.download(magnet, File(ctx.cacheDir, "torrent-stream"), TorrentFlags.SEQUENTIAL_DOWNLOAD)
-        val handle = awaitMetadata(session, wantedHash, START_TIMEOUT_MS)
-            ?: error("Could not fetch torrent metadata. The swarm may have no reachable peers.")
+        val handle = awaitMetadata(session, wantedHash, START_TIMEOUT_MS) ?: run {
+            val peers = runCatching { session.find(wantedHash)?.takeIf { it.isValid }?.status()?.numPeers() ?: 0 }.getOrDefault(0)
+            error(if (peers > 0) "Connected to $peers peer(s), but none supplied torrent metadata. Try another source." else "No torrent peers connected within one minute. The swarm may be offline or this network may block P2P.")
+        }
         val ti = handle.torrentFile() ?: error("Torrent metadata is unavailable.")
         val files = ti.files()
         if (files.numFiles() <= 0) error("This torrent contains no files.")
@@ -104,15 +108,20 @@ internal object TorrentPlayback {
         streamUrl(checkNotNull(active))
     }
 
-    fun stop() = synchronized(lock) {
-        alive = false
-        runCatching { listener?.close() }
-        listener = null
-        val old = manager
-        manager = null
-        active = null
-        runCatching { old?.stop() }
-        runCatching { File(app?.cacheDir, "torrent-stream").deleteRecursively() }
+    fun stop() {
+        // Signal first: prepare() waits for metadata while holding the state lock, so it must
+        // leave that wait promptly before cleanup can acquire the lock.
+        stopRequested = true
+        synchronized(lock) {
+            alive = false
+            runCatching { listener?.close() }
+            listener = null
+            val old = manager
+            manager = null
+            active = null
+            runCatching { old?.stop() }
+            runCatching { File(app?.cacheDir, "torrent-stream").deleteRecursively() }
+        }
     }
 
     private fun ensureServer() {
@@ -132,7 +141,7 @@ internal object TorrentPlayback {
 
     private fun awaitMetadata(session: SessionManager, hash: Sha1Hash, timeoutMs: Long): TorrentHandle? {
         val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        while (!stopRequested && alive && System.currentTimeMillis() < deadline) {
             val handle = runCatching { session.find(hash) }.getOrNull()
             if (handle != null && handle.isValid && handle.status().hasMetadata()) return handle
             Thread.sleep(250)
@@ -194,6 +203,21 @@ internal object TorrentPlayback {
             output.flush()
             return
         }
+        val handle = torrent.handle
+        val lastPiece = ((torrent.fileOffset + torrent.fileSize - 1) / torrent.pieceLength).toInt()
+        val readAheadPieces = (READ_AHEAD_BYTES / torrent.pieceLength).toInt().coerceIn(4, 64)
+        if (!headOnly) {
+            val firstPiece = ((torrent.fileOffset + start) / torrent.pieceLength).toInt()
+            for (piece in firstPiece..min(lastPiece, firstPiece + readAheadPieces)) {
+                if (!handle.havePiece(piece)) runCatching { handle.setPieceDeadline(piece, ((piece - firstPiece) * 200).coerceAtMost(10_000)) }
+            }
+            val firstPieceDeadline = System.currentTimeMillis() + PIECE_TIMEOUT_MS
+            while (alive && !socket.isClosed && handle.isValid && !handle.havePiece(firstPiece) && System.currentTimeMillis() < firstPieceDeadline) Thread.sleep(75)
+            if (!alive || socket.isClosed || !handle.isValid || !handle.havePiece(firstPiece)) {
+                val peers = runCatching { handle.status().numPeers() }.getOrDefault(0)
+                return response(output, 503, "text/plain", "No torrent piece arrived within ${PIECE_TIMEOUT_MS / 1_000}s ($peers peer(s) connected). Try another source or network.")
+            }
+        }
         val headers = linkedMapOf(
             "Content-Type" to mimeType(torrent.file.name),
             "Accept-Ranges" to "bytes",
@@ -203,10 +227,6 @@ internal object TorrentPlayback {
         if (parsedRange != null) headers["Content-Range"] = "bytes $start-$end/${torrent.fileSize}"
         writeHead(output, if (parsedRange == null) 200 else 206, headers)
         if (headOnly) { output.flush(); return }
-
-        val handle = torrent.handle
-        val lastPiece = ((torrent.fileOffset + torrent.fileSize - 1) / torrent.pieceLength).toInt()
-        val readAheadPieces = (READ_AHEAD_BYTES / torrent.pieceLength).toInt().coerceIn(4, 64)
         val buffer = ByteArray(64 * 1024)
         var raf: RandomAccessFile? = null
         try {
@@ -298,7 +318,7 @@ internal object TorrentPlayback {
     }
 
     private fun writeHead(out: BufferedOutputStream, status: Int, headers: Map<String, String>) {
-        val reason = when (status) { 200 -> "OK"; 206 -> "Partial Content"; 404 -> "Not Found"; 405 -> "Method Not Allowed"; 416 -> "Range Not Satisfiable"; else -> "Error" }
+        val reason = when (status) { 200 -> "OK"; 206 -> "Partial Content"; 404 -> "Not Found"; 405 -> "Method Not Allowed"; 416 -> "Range Not Satisfiable"; 503 -> "Service Unavailable"; else -> "Error" }
         val head = buildString {
             append("HTTP/1.1 $status $reason\r\n")
             headers.forEach { (name, value) -> append(name).append(": ").append(value).append("\r\n") }
