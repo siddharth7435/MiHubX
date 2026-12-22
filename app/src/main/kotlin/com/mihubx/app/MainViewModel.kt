@@ -705,6 +705,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _state.update { it.copy(toast = "$reason Trying the best matching torrent source…") }
             play(fallback, positionMs)
+        } else if (!hasVideoTrack) {
+            _state.update { it.copy(toast = "This source reports no video track. Select another source or check the stream format.") }
         }
     }
 
