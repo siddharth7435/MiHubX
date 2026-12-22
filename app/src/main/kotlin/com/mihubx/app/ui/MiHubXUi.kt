@@ -7,6 +7,11 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -23,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,6 +42,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -50,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
@@ -100,7 +119,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 ) {
                     Text(state.tab.label.uppercase(), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.8.sp, modifier = Modifier.testTag("screen-heading"))
                     Spacer(Modifier.weight(1f))
-                    Text("MIHUBX", color = Brass, fontSize = 11.sp, letterSpacing = 2.4.sp, fontWeight = FontWeight.Bold)
+                    Image(painterResource(com.mihubx.app.R.drawable.mihubx_brand), contentDescription = "MiHubX", modifier = Modifier.size(30.dp))
                 }
                 Crossfade(targetState = state.tab, modifier = Modifier.weight(1f).fillMaxWidth(), label = "main-screen") { tab ->
                     MainScreenContent(tab, state, viewModel, Modifier.fillMaxSize())
@@ -117,7 +136,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                     ) {
                         Text(state.tab.label.uppercase(), color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp, modifier = Modifier.testTag("screen-heading"))
                         Spacer(Modifier.weight(1f))
-                        Text("MIHUBX", color = Brass, fontSize = 12.sp, letterSpacing = 3.sp, fontWeight = FontWeight.Bold)
+                        Image(painterResource(com.mihubx.app.R.drawable.mihubx_brand), contentDescription = "MiHubX", modifier = Modifier.size(34.dp))
                     }
                     Crossfade(targetState = state.tab, modifier = Modifier.weight(1f).fillMaxWidth(), label = "main-screen") { tab ->
                         MainScreenContent(tab, state, viewModel, Modifier.fillMaxSize())
@@ -153,19 +172,29 @@ fun MiHubXUi(viewModel: MainViewModel) {
 private fun navTabTag(tab: MainTab) = "nav-${tab.label.lowercase().replace(' ', '-') }"
 
 @Composable
+private fun tabVector(tab: MainTab) = when (tab) {
+    MainTab.Home -> Icons.Filled.Home
+    MainTab.Movies -> Icons.Filled.Movie
+    MainTab.Series -> Icons.Filled.Tv
+    MainTab.Discover -> Icons.Filled.Explore
+    MainTab.Search -> Icons.Filled.Search
+    MainTab.Library -> Icons.Filled.FavoriteBorder
+    MainTab.Addons -> Icons.Filled.Extension
+    MainTab.Settings -> Icons.Filled.Settings
+}
+
+@Composable
 private fun NavigationRail(selected: MainTab, onSelect: (MainTab) -> Unit) {
     Column(
         Modifier.width(182.dp).fillMaxHeight().background(Color(0xFF0D1016)).padding(start = 22.dp, end = 16.dp, top = 26.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp, bottom = 27.dp)) {
-            Box(Modifier.size(31.dp).background(Brass, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-                Text("M", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Black)
-            }
-            Spacer(Modifier.width(10.dp))
+            Image(painterResource(com.mihubx.app.R.drawable.mihubx_brand), contentDescription = "MiHubX", modifier = Modifier.size(40.dp))
+            Spacer(Modifier.width(12.dp))
             Column {
-                Text("MIHUBX", color = Paper, fontSize = 14.sp, fontWeight = FontWeight.Black, letterSpacing = 1.6.sp)
-                Text("CINEMA, CURATED", color = Muted, fontSize = 7.sp, letterSpacing = 1.3.sp)
+                Text("CINEMA, CURATED", color = Paper, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                Text("YOUR MEDIA UNIVERSE", color = Muted, fontSize = 7.sp, letterSpacing = 1.1.sp)
             }
         }
         val tabs = listOf(MainTab.Home, MainTab.Movies, MainTab.Series, MainTab.Discover, MainTab.Search, MainTab.Library, MainTab.Addons, MainTab.Settings)
@@ -173,7 +202,7 @@ private fun NavigationRail(selected: MainTab, onSelect: (MainTab) -> Unit) {
             var focused by remember { mutableStateOf(false) }
             val scale by animateFloatAsState(if (focused) 1.035f else 1f, label = "nav-focus")
             Row(
-                Modifier.fillMaxWidth().height(45.dp).graphicsLayer(scaleX = scale, scaleY = scale)
+                Modifier.fillMaxWidth().height(48.dp).graphicsLayer(scaleX = scale, scaleY = scale)
                     .onFocusChanged { focused = it.isFocused }
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (tab == selected) Color(0xFF1D222B) else Color.Transparent)
@@ -181,7 +210,7 @@ private fun NavigationRail(selected: MainTab, onSelect: (MainTab) -> Unit) {
                     .testTag(navTabTag(tab)).clickable { onSelect(tab) }.focusable().padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(tab.icon, color = if (tab == selected || focused) Brass else Muted, fontSize = 18.sp, modifier = Modifier.width(28.dp))
+                Icon(tabVector(tab), contentDescription = null, tint = if (tab == selected || focused) Brass else Muted, modifier = Modifier.size(21.dp).width(28.dp))
                 Text(tab.label, color = if (tab == selected || focused) Paper else Muted, fontSize = 13.sp, fontWeight = if (tab == selected) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
@@ -207,7 +236,7 @@ private fun PhoneNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(tab.icon, color = if (active) Brass else Muted, fontSize = 16.sp, lineHeight = 18.sp)
+                Icon(tabVector(tab), contentDescription = tab.label, tint = if (active) Brass else Muted, modifier = Modifier.size(19.dp))
                 Text(tab.label, color = if (active) Paper else Muted, fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -264,8 +293,17 @@ private fun HomeScreen(
 
 @Composable
 private fun Hero(item: MediaRef, vm: MainViewModel, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "hero-ambient")
+    val glow by transition.animateFloat(
+        initialValue = .035f, targetValue = .11f,
+        animationSpec = infiniteRepeatable(tween(5_500), RepeatMode.Reverse), label = "hero-glow",
+    )
     Box(modifier.height(350.dp).clip(RoundedCornerShape(22.dp)).background(Panel)) {
-        item.backdropUrl?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize()) }
+        item.backdropUrl?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+        Box(
+            Modifier.fillMaxSize().graphicsLayer { alpha = .48f + glow }
+                .background(Brush.radialGradient(listOf(Brass.copy(alpha = .12f), Color.Transparent), radius = 760f)),
+        )
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color(0xE8090B10), Color(0xA8090B10), Color(0x12090B10)))))
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xA0090B10)))))
         Column(Modifier.align(Alignment.CenterStart).padding(start = 38.dp, end = 30.dp).widthIn(max = 600.dp)) {
@@ -302,7 +340,7 @@ private fun MediaSection(section: HomeSection, vm: MainViewModel) {
 @Composable
 private fun PosterCard(item: MediaRef, onClick: () -> Unit, modifier: Modifier = Modifier) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.055f else 1f, label = "poster-focus")
+    val scale by animateFloatAsState(if (focused) 1.075f else 1f, animationSpec = androidx.compose.animation.core.spring(dampingRatio = .72f, stiffness = 420f), label = "poster-focus")
     Column(
         modifier.width(132.dp).graphicsLayer(scaleX = scale, scaleY = scale)
             .onFocusChanged { focused = it.isFocused }
@@ -311,7 +349,7 @@ private fun PosterCard(item: MediaRef, onClick: () -> Unit, modifier: Modifier =
             .background(Panel).clickable(onClick = onClick).focusable(),
     ) {
         Box(Modifier.fillMaxWidth().height(184.dp).background(PanelRaised), contentAlignment = Alignment.Center) {
-            item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, modifier = Modifier.fillMaxSize()) }
+            item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
             if (item.posterUrl.isNullOrBlank()) Text(item.title.take(1).uppercase(), color = Brass, fontSize = 42.sp, fontWeight = FontWeight.Light)
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp)) {
@@ -446,7 +484,7 @@ private fun DetailsOverlay(
     val item = metadata?.toMediaRef() ?: detail.item
     val compact = LocalConfiguration.current.screenWidthDp < 600
     Box(modifier.background(Ink.copy(alpha = .985f))) {
-        item.backdropUrl?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxWidth().height(350.dp)) }
+        item.backdropUrl?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(350.dp)) }
         Box(Modifier.fillMaxWidth().height(360.dp).background(Brush.verticalGradient(listOf(Color(0x44090B10), Ink))))
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = if (compact) 18.dp else 48.dp, end = if (compact) 18.dp else 45.dp, top = if (compact) 18.dp else 35.dp, bottom = 30.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -458,7 +496,7 @@ private fun DetailsOverlay(
             if (compact) {
                 Column(Modifier.fillMaxWidth()) {
                     Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(14.dp)).background(Panel)) {
-                        item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, modifier = Modifier.fillMaxSize()) }
+                        item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                     }
                     Spacer(Modifier.height(14.dp))
                     DetailsMetadata(item, detail, library, vm, Modifier.fillMaxWidth())
@@ -466,7 +504,7 @@ private fun DetailsOverlay(
             } else {
                 Row(verticalAlignment = Alignment.Top) {
                     Box(Modifier.width(170.dp).height(246.dp).clip(RoundedCornerShape(14.dp)).background(Panel)) {
-                        item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, modifier = Modifier.fillMaxSize()) }
+                        item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                     }
                     Spacer(Modifier.width(26.dp))
                     DetailsMetadata(item, detail, library, vm, Modifier.weight(1f).padding(top = 8.dp))
@@ -480,7 +518,7 @@ private fun DetailsOverlay(
                     items(cast.take(16), key = { it.id }) { person ->
                         Column(Modifier.width(91.dp)) {
                             Box(Modifier.width(82.dp).height(94.dp).clip(RoundedCornerShape(12.dp)).background(PanelRaised)) {
-                                person.profileUrl?.let { AsyncImage(model = it, contentDescription = person.name, modifier = Modifier.fillMaxSize()) }
+                                person.profileUrl?.let { AsyncImage(model = it, contentDescription = person.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(person.name, color = Paper, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -682,7 +720,11 @@ private fun SettingsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, 
         Spacer(Modifier.height(12.dp))
         SectionPanel("PRIVACY & PROVIDERS", "Add-ons are independent third-party services. When queried, they receive the media identifiers in the request. MiHubX does not forward the TMDB token to add-ons.") { }
         Spacer(Modifier.height(20.dp))
-        Text("MiHubX · build 0.1.0", color = Color(0xFF66707D), fontSize = 10.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(com.mihubx.app.R.drawable.mihubx_brand), contentDescription = "MiHubX", modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(7.dp))
+            Text("BUILD 0.1.0", color = Color(0xFF66707D), fontSize = 9.sp, letterSpacing = 1.2.sp)
+        }
     }
 }
 
@@ -730,14 +772,14 @@ private fun InputField(
 @Composable
 internal fun ActionChip(label: String, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "button-focus")
+    val scale by animateFloatAsState(if (focused) 1.045f else 1f, animationSpec = androidx.compose.animation.core.spring(dampingRatio = .72f, stiffness = 450f), label = "button-focus")
     Box(
         Modifier.graphicsLayer(scaleX = scale, scaleY = scale).onFocusChanged { focused = it.isFocused }
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Brass else if (focused) PanelRaised else Panel)
-            .border(1.dp, if (focused) Brass else if (selected) Brass else Line, RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Brass else if (focused) Color(0xFF252C37) else Panel)
+            .border(if (focused) 2.dp else 1.dp, if (focused || selected) Brass else Line, RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick).focusable()
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 16.dp, vertical = 11.dp).heightIn(min = 26.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = if (selected) Ink else if (enabled) Paper else Muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .5.sp)

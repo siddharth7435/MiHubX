@@ -71,6 +71,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.nativeKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -152,7 +153,7 @@ fun PlayerOverlay(
         DefaultLoadControl.Builder()
             .setBufferDurationsMs(20_000, 90_000, 2_500, 8_000)
             .setTargetBufferBytes(targetBufferBytes)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
     val mediaSourceFactory = remember(context) {
@@ -205,6 +206,7 @@ fun PlayerOverlay(
     var seekMessage by remember(url) { mutableStateOf<String?>(null) }
     var panel by remember { mutableStateOf<String?>(null) }
     var controls by remember { mutableStateOf(true) }
+    var playerControlFocused by remember { mutableStateOf(false) }
     var scrubbing by remember { mutableStateOf(false) }
     var scrubMs by remember { mutableStateOf(0L) }
     var speed by remember(player) { mutableStateOf(savedSpeed) }
@@ -258,6 +260,7 @@ fun PlayerOverlay(
         player.playWhenReady = true
     }
     LaunchedEffect(player, playbackKey) {
+        var lastPersistedPosition = 0L
         while (isActive) {
             position = player.currentPosition.coerceAtLeast(0L)
             duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
@@ -265,7 +268,12 @@ fun PlayerOverlay(
             seekable = player.isCurrentMediaItemSeekable
             playerState = player.playbackState
             isPlaying = player.isPlaying
-            if (duration > 0 && position > 10_000L && position < duration - 10_000L) prefs.edit().putLong("position_$playbackKey", position).apply()
+            if (duration > 0 && position > 10_000L && position < duration - 10_000L &&
+                (position - lastPersistedPosition >= 5_000L || position < lastPersistedPosition)
+            ) {
+                prefs.edit().putLong("position_$playbackKey", position).apply()
+                lastPersistedPosition = position
+            }
             delay(500)
         }
     }
@@ -280,17 +288,36 @@ fun PlayerOverlay(
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
-                    Key.DirectionCenter, Key.Enter, Key.Spacebar -> { if (!controls) controls = true else if (player.isPlaying) player.pause() else player.play(); true }
-                    Key.DirectionLeft -> if (!controls) { controls = true; seekMessage = if (seekBy(player, -10_000L)) null else "This source does not support seeking."; true } else false
-                    Key.DirectionRight -> if (!controls) { controls = true; seekMessage = if (seekBy(player, 30_000L)) null else "This source does not support seeking."; true } else false
-                    Key.DirectionUp, Key.DirectionDown -> { controls = true; true }
-                    else -> false
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                        controls = true
+                        if (player.isPlaying) player.pause() else { error = null; player.play() }
+                        true
+                    }
+                    Key.DirectionLeft -> if (controls && (playerControlFocused || panel != null)) false else {
+                        controls = true
+                        seekMessage = if (seekBy(player, -10_000L)) null else "This source does not support seeking."
+                        true
+                    }
+                    Key.DirectionRight -> if (controls && (playerControlFocused || panel != null)) false else {
+                        controls = true
+                        seekMessage = if (seekBy(player, 30_000L)) null else "This source does not support seeking."
+                        true
+                    }
+                    Key.DirectionUp, Key.DirectionDown -> { controls = true; false }
+                    else -> when (event.nativeKeyEvent.keyCode) {
+                        android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { if (player.isPlaying) player.pause() else player.play(); controls = true; true }
+                        android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> { player.play(); controls = true; true }
+                        android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> { player.pause(); controls = true; true }
+                        android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> { controls = true; seekBy(player, -10_000L); true }
+                        android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { controls = true; seekBy(player, 30_000L); true }
+                        else -> false
+                    }
                 }
             },
     ) {
         val exoPlayer = player
         AndroidView(
-            factory = { ctx -> PlayerView(ctx).apply { useController = false; this.player = exoPlayer } },
+            factory = { ctx -> PlayerView(ctx).apply { useController = false; isFocusable = false; isFocusableInTouchMode = false; keepScreenOn = true; this.player = exoPlayer } },
             modifier = Modifier.fillMaxSize().clickable { controls = true },
             update = { it.player = exoPlayer; it.resizeMode = aspects[aspect].first },
         )
@@ -311,26 +338,26 @@ fun PlayerOverlay(
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 12.dp else 28.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PlayerIconControl(Icons.Filled.ArrowBack, "BACK", onClose)
+                    PlayerIconControl(Icons.Filled.ArrowBack, "BACK", onClose, onFocused = { playerControlFocused = it })
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(title, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (savedPosition > 10_000L) Text("Resume ${timeText(savedPosition)}", color = PlayerGold, fontSize = 10.sp)
                     }
-                    PlayerIconControl(Icons.Filled.Info, "INFO", onClick = { panel = if (panel == "info") null else "info" })
+                    PlayerIconControl(Icons.Filled.Info, "INFO", onClick = { panel = if (panel == "info") null else "info" }, onFocused = { playerControlFocused = it })
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom = if (compact) 8.dp else 20.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    PlayerIconControl(Icons.Filled.Replay10, "−10 SEC", enabled = seekable, onClick = { seekMessage = if (seekBy(player, -10_000L)) null else "This source does not support seeking." })
+                    PlayerIconControl(Icons.Filled.Replay10, "−10 SEC", enabled = seekable, onClick = { seekMessage = if (seekBy(player, -10_000L)) null else "This source does not support seeking." }, onFocused = { playerControlFocused = it })
                     Spacer(Modifier.width(14.dp))
-                    PlayerIconControl(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (isPlaying) "PAUSE" else "PLAY", prominent = true, onClick = { if (player.isPlaying) player.pause() else { error = null; player.play() } })
+                    PlayerIconControl(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (isPlaying) "PAUSE" else "PLAY", prominent = true, onClick = { if (player.isPlaying) player.pause() else { error = null; player.play() } }, onFocused = { playerControlFocused = it })
                     Spacer(Modifier.width(14.dp))
-                    PlayerIconControl(Icons.Filled.Forward30, "+30 SEC", enabled = seekable, onClick = { seekMessage = if (seekBy(player, 30_000L)) null else "This source does not support seeking." })
+                    PlayerIconControl(Icons.Filled.Forward30, "+30 SEC", enabled = seekable, onClick = { seekMessage = if (seekBy(player, 30_000L)) null else "This source does not support seeking." }, onFocused = { playerControlFocused = it })
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 10.dp else 28.dp, vertical = 10.dp)) {
                     error?.let { err ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(err, color = Color(0xFFFFB5A8), fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            PlayerIconControl(Icons.Filled.Refresh, "RETRY", onClick = { error = null; player.prepare(); player.playWhenReady = true })
+                            PlayerIconControl(Icons.Filled.Refresh, "RETRY", onClick = { error = null; player.prepare(); player.playWhenReady = true }, onFocused = { playerControlFocused = it })
                         }
                     }
                     seekMessage?.let { Text(it, color = PlayerGold, fontSize = 10.sp, modifier = Modifier.padding(bottom = 4.dp)) }
@@ -340,7 +367,7 @@ fun PlayerOverlay(
                         onValueChangeFinished = { if (seekable && duration > 0) player.seekTo(scrubMs.coerceIn(0L, duration)); scrubbing = false },
                         enabled = seekable && duration > 0,
                         valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
-                        modifier = Modifier.fillMaxWidth().height(28.dp),
+                        modifier = Modifier.fillMaxWidth().height(40.dp).onFocusChanged { playerControlFocused = it.isFocused },
                     )
                     Row(Modifier.fillMaxWidth()) {
                         Text(timeText(if (scrubbing) scrubMs else position), color = Color.White, fontSize = 10.sp)
@@ -348,20 +375,20 @@ fun PlayerOverlay(
                         Text(if (duration > 0) timeText(duration) + if (seekable) "" else " · NOT SEEKABLE" else "LIVE / UNKNOWN", color = Color.White.copy(alpha = .8f), fontSize = 10.sp)
                     }
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PlayerIconControl(Icons.Filled.GraphicEq, "AUDIO", onClick = { panel = if (panel == "audio") null else "audio" })
-                        PlayerIconControl(Icons.Filled.ClosedCaption, "SUBS", onClick = { panel = if (panel == "text") null else "text" })
-                        PlayerIconControl(Icons.Filled.Sync, "SYNC ${delayText(delayUs.get())}", onClick = { panel = if (panel == "sync") null else "sync" })
-                        PlayerIconControl(Icons.Filled.Speed, "${speed}×", onClick = {
+                        PlayerIconControl(Icons.Filled.GraphicEq, "AUDIO", onClick = { panel = if (panel == "audio") null else "audio" }, onFocused = { playerControlFocused = it })
+                        PlayerIconControl(Icons.Filled.ClosedCaption, "SUBS", onClick = { panel = if (panel == "text") null else "text" }, onFocused = { playerControlFocused = it })
+                        PlayerIconControl(Icons.Filled.Sync, "SYNC ${delayText(delayUs.get())}", onClick = { panel = if (panel == "sync") null else "sync" }, onFocused = { playerControlFocused = it })
+                        PlayerIconControl(Icons.Filled.Speed, "${speed}×", onFocused = { playerControlFocused = it }, onClick = {
                             val rates = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
                             speed = rates[(rates.indexOf(speed).coerceAtLeast(0) + 1) % rates.size]
                             prefs.edit().putFloat("speed_$playbackKey", speed).apply()
                             player.setPlaybackSpeed(speed)
                         })
-                        PlayerIconControl(Icons.Filled.AspectRatio, aspects[aspect].second, onClick = {
+                        PlayerIconControl(Icons.Filled.AspectRatio, aspects[aspect].second, onFocused = { playerControlFocused = it }, onClick = {
                             aspect = (aspect + 1) % aspects.size
                             prefs.edit().putInt("aspect_$playbackKey", aspect).apply()
                         })
-                        if (isSeries) PlayerIconControl(Icons.Filled.SkipNext, "NEXT EPISODE", onClick = onNextEpisode)
+                        if (isSeries) PlayerIconControl(Icons.Filled.SkipNext, "NEXT EPISODE", onClick = onNextEpisode, onFocused = { playerControlFocused = it })
                     }
                 }
             }
@@ -383,13 +410,14 @@ private fun PlayerIconControl(
     onClick: () -> Unit,
     prominent: Boolean = false,
     enabled: Boolean = true,
+    onFocused: (Boolean) -> Unit = {},
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.06f else 1f, animationSpec = tween(120), label = "player-control-focus")
     val shape = RoundedCornerShape(if (prominent) 18.dp else 12.dp)
     Column(
         Modifier.width(if (prominent) 82.dp else 68.dp).graphicsLayer(scaleX = scale, scaleY = scale)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.isFocused; onFocused(it.isFocused) }
             .clip(shape)
             .background(if (prominent) Color(0xDDFFFFFF) else Color(0x66181D26))
             .border(1.dp, if (focused) PlayerGold else Color.White.copy(alpha = .24f), shape)

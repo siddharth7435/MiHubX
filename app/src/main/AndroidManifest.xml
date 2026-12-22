@@ -6,8 +6,8 @@
     <application
         android:name=".MiHubXApplication"
         android:allowBackup="false"
-        android:banner="@drawable/tv_banner"
-        android:icon="@drawable/ic_mihubx"
+        android:banner="@drawable/mihubx_tv_banner"
+        android:icon="@drawable/mihubx_brand"
         android:label="MiHubX"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
