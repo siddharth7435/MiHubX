@@ -87,4 +87,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="mihubx-debug-${GITHUB_SHA:0:7}"
-          gh release create "$tag" app/build/outputs/apk/debug/app-debug.apk --title "MiHubX Debug APK (${GITHUB_SHA:0:7})" --notes "Installable MiHubX Android TV and phone debug build from commit ${GITHUB_SHA}. Built with protocol tests and Android lint passing."
+          gh release create "$tag" app/build/outputs/apk/debug/app-debug.apk --prerelease --title "MiHubX Beta Debug APK (${GITHUB_SHA:0:7})" --notes "Beta/debug build for sideload testing on Android phones and TVs from commit ${GITHUB_SHA}. Protocol tests, lint and APK build passed. Physical TV/player compatibility has not been verified. This is not a production-signed release."
