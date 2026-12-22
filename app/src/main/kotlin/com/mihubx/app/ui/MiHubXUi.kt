@@ -823,6 +823,15 @@ private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
         Text("Add-ons", color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
         Spacer(Modifier.height(6.dp))
         Text("Install Stremio-compatible manifests. Provider URLs are stored encrypted on this device; remote manifests and results are untrusted. Catalog search only works when a provider explicitly declares it. Install sources only when you are authorized to use them.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.widthIn(max = 850.dp))
+        SectionPanel(
+            "ONE MORE OPTION · INTERNET ARCHIVE",
+            "I found a community Stremio add-on that searches Internet Archive by IMDb ID. Its current README documents local/self-hosted deployment, not a shared hosted manifest, so I did not invent a one-click URL. Archive uploads vary in rights, quality and availability.",
+        ) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                ActionChip("SELF-HOST PROJECT", onClick = { openExternal(context, "https://github.com/Dj-Frixz/stremio-internet-archive-addon-v2") })
+                ActionChip("COMMUNITY ADD-ON DIRECTORY", onClick = { openExternal(context, "https://stremio-addons.net/") })
+            }
+        }
         Spacer(Modifier.height(20.dp))
         Text("SUGGESTED MANIFESTS", color = Brass, fontSize = 10.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(9.dp))
