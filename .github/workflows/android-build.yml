@@ -43,6 +43,9 @@ jobs:
           ./gradlew --no-daemon :core:protocol:test :app:lintDebug :app:compileDebugAndroidTestKotlin :app:assembleDebug > gradle-output.log 2>&1
           result=$?
           if [ "$result" -ne 0 ]; then
+            sed -n '/^\* What went wrong:/,/^\* Try:/p' gradle-output.log | head -n 28 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
             if [ -f app/build/reports/lint-results-debug.xml ]; then
               python3 - <<'PY' > /tmp/lint-errors.log
           import xml.etree.ElementTree as ET
