@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
@@ -222,18 +224,19 @@ fun PlayerOverlay(
     var playerControlFocused by remember { mutableStateOf(false) }
     var panelReturnRequester by remember { mutableStateOf<FocusRequester?>(null) }
     val panelFocusRequester = remember { FocusRequester() }
+    val playFocusRequester = remember { FocusRequester() }
     val infoFocusRequester = remember { FocusRequester() }
     val audioFocusRequester = remember { FocusRequester() }
     val subtitleFocusRequester = remember { FocusRequester() }
     val streamFocusRequester = remember { FocusRequester() }
     val syncFocusRequester = remember { FocusRequester() }
     var scrubbing by remember { mutableStateOf(false) }
+    var focusSubtitleWhenShown by remember { mutableStateOf(false) }
     var scrubMs by remember { mutableStateOf(0L) }
     var speed by remember(player) { mutableStateOf(savedSpeed) }
     var aspect by remember(playbackKey) { mutableStateOf(prefs.getInt("aspect_$playbackKey", 0).coerceIn(0, 2)) }
     val aspects = listOf(AspectRatioFrameLayout.RESIZE_MODE_FIT to "FIT", AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "ZOOM", AspectRatioFrameLayout.RESIZE_MODE_FILL to "STRETCH")
-    val focusRequester = remember { FocusRequester() }
-    val compact = LocalConfiguration.current.screenWidthDp < 600
+    val compact = LocalConfiguration.current.screenWidthDp < 760
     var entered by remember(url) { mutableStateOf(false) }
     val enterProgress by animateFloatAsState(if (entered) 1f else 0f, animationSpec = tween(180), label = "player-enter")
     LaunchedEffect(url) { entered = true }
@@ -274,7 +277,7 @@ fun PlayerOverlay(
             }
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
             override fun onPlayerError(exception: PlaybackException) {
-                error = "${exception.errorCodeName}: ${exception.message ?: "Playback failed"}"
+                error = playerErrorMessage(exception)
             }
         }
         player.addListener(listener)
@@ -322,7 +325,17 @@ fun PlayerOverlay(
             delay(500)
         }
     }
-    LaunchedEffect(player) { runCatching { focusRequester.requestFocus() } }
+    LaunchedEffect(controls) {
+        if (controls) {
+            withFrameNanos { }
+            if (focusSubtitleWhenShown) {
+                runCatching { subtitleFocusRequester.requestFocus() }
+                focusSubtitleWhenShown = false
+            } else {
+                runCatching { playFocusRequester.requestFocus() }
+            }
+        }
+    }
     LaunchedEffect(controls, isPlaying, playbackState, panel) {
         val playbackCanAutoHide = isPlaying || playbackState == Player.STATE_BUFFERING
         if (controls && playbackCanAutoHide && panel == null) {
@@ -333,14 +346,16 @@ fun PlayerOverlay(
 
     Box(
         modifier.fillMaxSize().graphicsLayer(alpha = enterProgress, scaleX = .985f + .015f * enterProgress, scaleY = .985f + .015f * enterProgress)
-            .background(Color.Black).focusRequester(focusRequester).focusable()
+            .background(Color.Black).focusable()
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
-                        controls = true
-                        if (player.isPlaying) player.pause() else { error = null; player.play() }
-                        true
+                        if (panel != null || playerControlFocused) false else {
+                            controls = true
+                            if (player.isPlaying) player.pause() else { error = null; player.play() }
+                            true
+                        }
                     }
                     Key.DirectionLeft -> if (controls && (playerControlFocused || panel != null)) false else {
                         controls = true
@@ -352,7 +367,22 @@ fun PlayerOverlay(
                         seekMessage = if (seekBy(player, 30_000L)) null else "This source does not support seeking."
                         true
                     }
-                    Key.DirectionUp, Key.DirectionDown -> { controls = true; false }
+                    Key.DirectionDown -> {
+                        if (panel != null) false else {
+                            val wasVisible = controls
+                            controls = true
+                            if (wasVisible) runCatching { subtitleFocusRequester.requestFocus() }
+                            else focusSubtitleWhenShown = true
+                            true
+                        }
+                    }
+                    Key.DirectionUp -> {
+                        if (panel != null) false else {
+                            controls = true
+                            runCatching { playFocusRequester.requestFocus() }
+                            true
+                        }
+                    }
                     Key.Back -> if (panel != null) { panel = null; true } else { onClose(); true }
                     Key.MediaPlayPause -> { if (player.isPlaying) player.pause() else player.play(); controls = true; true }
                     Key.MediaPlay -> { player.play(); controls = true; true }
@@ -366,7 +396,7 @@ fun PlayerOverlay(
         val exoPlayer = player
         AndroidView(
             factory = { ctx -> PlayerView(ctx).apply { useController = false; setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER); isFocusable = false; isFocusableInTouchMode = false; keepScreenOn = true; this.player = exoPlayer } },
-            modifier = Modifier.fillMaxSize().clickable { controls = true },
+            modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { controls = true } },
             update = { it.player = exoPlayer; it.resizeMode = aspects[aspect].first },
         )
         if (controls) {
@@ -375,7 +405,7 @@ fun PlayerOverlay(
                     Brush.verticalGradient(
                         listOf(Color(0xE6000000), Color(0x25000000), Color.Transparent, Color(0xC9000000)),
                     ),
-                ).padding(horizontal = if (compact) 22.dp else 58.dp, vertical = if (compact) 18.dp else 30.dp),
+                ).padding(horizontal = if (compact) 12.dp else 36.dp, vertical = if (compact) 10.dp else 20.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -411,7 +441,7 @@ fun PlayerOverlay(
                         if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         if (isPlaying) "PAUSE" else "PLAY", prominent = true,
                         onClick = { if (player.isPlaying) player.pause() else { error = null; player.play() } },
-                        onFocused = { playerControlFocused = it },
+                        onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(playFocusRequester),
                     )
                     Spacer(Modifier.width(if (compact) 26.dp else 40.dp))
                     PlayerIconControl(
@@ -458,7 +488,7 @@ fun PlayerOverlay(
                         Text(if (duration > 0) timeText(duration) + if (seekable) "" else " · NOT SEEKABLE" else "LIVE / UNKNOWN", color = Color.White.copy(alpha = .78f), fontSize = 11.sp)
                     }
                     Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 14.dp),
+                        Modifier.fillMaxWidth().focusGroup().horizontalScroll(rememberScrollState()).padding(top = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
                         PlayerIconControl(
@@ -497,11 +527,12 @@ fun PlayerOverlay(
             }
         }
         panel?.let { selectedPanel ->
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .56f)))
             PlayerOptionsPanel(
                 panel = selectedPanel, tracks = tracks, player = player, prefs = prefs, delayUs = delayUs,
                 playbackKey = playbackKey, streamChoices = streamChoices, activeUrl = url,
                 onSelectStream = onSelectStream, onClose = { panel = null }, panelFocusRequester = panelFocusRequester,
-                modifier = Modifier.align(Alignment.Center).fillMaxWidth(if (compact) .94f else .72f),
+                modifier = Modifier.align(Alignment.Center).fillMaxWidth(if (compact) .92f else .60f),
             )
         }
     }
@@ -521,14 +552,14 @@ private fun PlayerIconControl(
     val scale by animateFloatAsState(if (focused) 1.06f else 1f, animationSpec = tween(120), label = "player-control-focus")
     val shape = if (prominent) CircleShape else RoundedCornerShape(14.dp)
     Column(
-        modifier.width(if (prominent) 96.dp else 80.dp).heightIn(min = if (prominent) 96.dp else 70.dp)
+        modifier.width(if (prominent) 72.dp else 70.dp).height(if (prominent) 72.dp else 60.dp)
             .graphicsLayer(scaleX = scale, scaleY = scale)
             .onFocusChanged { focused = it.isFocused; onFocused(it.isFocused) }
             .clip(shape)
-            .background(if (prominent) Color.White else if (focused) Color(0xDD24272E) else Color(0x88303030))
-            .border(if (focused) 2.dp else 1.dp, if (focused) PlayerRed else Color.White.copy(alpha = .45f), shape)
+            .background(if (prominent) Color.White else if (focused) Color(0xF0242831) else Color(0xC414171D))
+            .border(if (focused) 2.dp else 1.dp, if (focused) PlayerRed else Color.White.copy(alpha = .28f), shape)
             .clickable(enabled = enabled, onClick = onClick).focusable(enabled = enabled)
-            .padding(horizontal = 7.dp, vertical = if (prominent) 12.dp else 8.dp),
+            .padding(horizontal = 4.dp, vertical = if (prominent) 8.dp else 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -558,7 +589,8 @@ private fun PlayerOptionsPanel(
 ) {
     val type = when (panel) { "audio" -> C.TRACK_TYPE_AUDIO; "text" -> C.TRACK_TYPE_TEXT; else -> C.TRACK_TYPE_UNKNOWN }
     val options = if (type == C.TRACK_TYPE_UNKNOWN) emptyList() else trackOptions(tracks, type)
-    Column(modifier.heightIn(max = 430.dp).focusGroup().background(PlayerPanel, RoundedCornerShape(18.dp)).padding(14.dp)) {
+    val panelMaxHeight = (LocalConfiguration.current.screenHeightDp - 48).coerceAtLeast(220).dp
+    Column(modifier.heightIn(max = panelMaxHeight).focusGroup().background(PlayerPanel, RoundedCornerShape(18.dp)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(when (panel) { "audio" -> "AUDIO & LANGUAGE"; "text" -> "SUBTITLES"; "streams" -> "CHANGE STREAM"; "sync" -> "SUBTITLE SYNC"; else -> "PLAYBACK DETAILS" }, color = PlayerRed, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Spacer(Modifier.weight(1f)); PlayerIconControl(
@@ -652,6 +684,18 @@ private fun trackOptions(tracks: Tracks, type: Int): List<TrackOption> = tracks.
         TrackOption(group, index, type, format, group.isTrackSelected(index), group.isTrackSupported(index),
             listOfNotNull(format.label, format.language?.takeIf(String::isNotBlank), format.sampleMimeType, format.codecs).distinct().joinToString(" · ").ifBlank { "Track ${index + 1}" })
     }
+}
+
+private fun playerErrorMessage(exception: PlaybackException): String = when (exception.errorCode) {
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Could not reach this stream server. Check the connection or choose another source."
+    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "The stream server rejected the request or this link has expired. Try another source."
+    PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE -> "The provider returned a webpage instead of media. Try another source."
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED -> "This source uses a media format the player cannot read. Choose another source."
+    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+    PlaybackException.ERROR_CODE_DECODING_FAILED -> "This device could not decode this stream's audio or video. Try another source."
+    else -> "Playback failed (${exception.errorCodeName}). Retry or choose another source."
 }
 
 private fun seekBy(player: ExoPlayer, deltaMs: Long): Boolean {
