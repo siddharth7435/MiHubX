@@ -36,6 +36,15 @@ class StremioProtocolTest {
         assertTrue(catalog.encodedPath.startsWith("/u/opaque/catalog/movie/top/search=A%20New%20Hope&skip=20.json"))
     }
 
+    @Test fun parsesTorrentTrackersAndFileHint() {
+        val streams = StremioResponseParser.streams(
+            """{"streams":[{"name":"Example","infoHash":"0123456789abcdef0123456789abcdef01234567","sources":["tracker:udp://tracker.example:80/announce"],"behaviorHints":{"fileIdx":2}}]}""",
+        )
+        assertEquals(1, streams.size)
+        assertEquals(listOf("tracker:udp://tracker.example:80/announce"), streams.single().sources)
+        assertEquals(2, streams.single().behaviorHints?.get("fileIdx")?.asInt)
+    }
+
     @Test fun rejectsNonHttpsAndMalformedManifests() {
         assertEquals(null, StremioRoutes.manifestUrl("http://example.org/manifest.json"))
         assertIs<ManifestParseResult.Invalid>(ManifestParser.parse("not json"))

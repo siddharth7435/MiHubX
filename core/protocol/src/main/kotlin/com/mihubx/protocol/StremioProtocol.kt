@@ -50,6 +50,7 @@ data class AddonStream(
     val description: String? = null,
     val url: String? = null,
     val infoHash: String? = null,
+    val sources: List<String> = emptyList(),
     val subtitles: List<AddonSubtitle> = emptyList(),
     val behaviorHints: JsonObject? = null,
 )
@@ -196,6 +197,7 @@ object StremioResponseParser {
             description = obj.string("description"),
             url = obj.string("url"),
             infoHash = obj.string("infoHash"),
+            sources = obj.getAsJsonArray("sources")?.mapNotNull { if (it.isJsonPrimitive) it.asString else null }?.take(80).orEmpty(),
             subtitles = obj.getAsJsonArray("subtitles")?.mapNotNull { item ->
                 if (!item.isJsonObject) return@mapNotNull null
                 val sub = item.asJsonObject

@@ -44,9 +44,24 @@ data class StreamChoice(
     val playableUrl: String? get() = stream.url?.trim()?.toHttpUrlOrNull()
         ?.takeIf { it.isHttps && it.host.isNotBlank() && it.username.isEmpty() && it.password.isEmpty() }
         ?.toString()
+    val torrentInfoHash: String? get() = stream.infoHash?.trim()?.takeIf { it.matches(Regex("(?i)([0-9a-f]{40}|[a-z2-7]{32})")) }
+        ?: stream.url?.takeIf { it.startsWith("magnet:", true) }
+            ?.let { Regex("(?i)(?:\\?|&)xt=urn:btih:([0-9a-f]{40}|[a-z2-7]{32})").find(it)?.groupValues?.getOrNull(1) }
+    val torrentTrackers: List<String> get() {
+        val magnetTrackers = stream.url?.takeIf { it.startsWith("magnet:", true) }
+            ?.substringAfter('?', "")?.split('&')?.mapNotNull { pair ->
+                if (pair.substringBefore('=').equals("tr", true)) runCatching {
+                    java.net.URLDecoder.decode(pair.substringAfter('=', ""), Charsets.UTF_8.name())
+                }.getOrNull() else null
+            }.orEmpty()
+        return (stream.sources + magnetTrackers).distinct()
+    }
+    val torrentPlayable: Boolean get() = torrentInfoHash != null
+    val isPlayable: Boolean get() = playableUrl != null || torrentPlayable
     val transportDescription: String get() = when {
         playableUrl != null -> "Direct HTTPS · Media3 candidate"
-        !stream.infoHash.isNullOrBlank() -> "Torrent/P2P · needs a local torrent streaming engine"
+        torrentPlayable -> "Torrent/P2P · built-in engine; connects to peers"
+        !stream.infoHash.isNullOrBlank() -> "Torrent/P2P · invalid infoHash"
         stream.url?.startsWith("http://", ignoreCase = true) == true -> "HTTP link blocked · only HTTPS playback is enabled"
         else -> "Unsupported stream format"
     }

@@ -100,7 +100,7 @@ data class ProviderPreset(
 val providerPresets = listOf(
     ProviderPreset(
         "Comet | ElfHosted", "https://comet.elfhosted.com/manifest.json", null,
-        "Torrent/debrid stream search for IMDb/Kitsu IDs; manifest has no catalogs. Torrent hashes still need a torrent engine; this manifest does not establish that results are free or directly playable.",
+        "Torrent/debrid stream search for IMDb/Kitsu IDs; manifest has no catalogs. MiHubX can play valid infoHash results through its on-device P2P engine; availability, rights and debrid requirements depend on the provider/source.",
     ),
     ProviderPreset(
         "Cinemeta", "https://v3-cinemeta.strem.io/manifest.json", null,
@@ -108,7 +108,7 @@ val providerPresets = listOf(
     ),
     ProviderPreset(
         "Torrentio", "https://torrentio.strem.fun/manifest.json", "https://torrentio.strem.fun/configure",
-        "Stream search for IMDb/Kitsu IDs. Direct HTTPS results play; infoHash/P2P results need a separate torrent streaming engine.",
+        "Stream search for IMDb/Kitsu IDs. Direct HTTPS results play; valid infoHash results use MiHubX's on-device BitTorrent engine and P2P connections.",
     ),
     ProviderPreset(
         "PlavioHD", "https://hd.plavio.site/manifest.json", "https://hd.plavio.site/configure",
@@ -120,19 +120,19 @@ val providerPresets = listOf(
     ),
     ProviderPreset(
         "MediaFusion | ElfHosted", "https://mediafusion.elfhosted.com/manifest.json", null,
-        "Advertises torrent/debrid streams and metadata for IMDb, TMDB, TVDB and other IDs. Its manifest has no catalog entries; hash-only results need a torrent engine.",
+        "Advertises torrent/debrid streams and metadata for IMDb, TMDB, TVDB and other IDs. Its manifest has no catalog entries; valid infoHash results can use MiHubX's on-device P2P engine.",
     ),
     ProviderPreset(
         "TorrentsDB", "https://torrentsdb.com/manifest.json", null,
-        "Manifest describes torrent-indexer results and optional debrid integrations for IMDb/Kitsu IDs. Hash-only results need a torrent engine; link availability and rights are provider-dependent.",
+        "Manifest describes torrent-indexer results and optional debrid integrations for IMDb/Kitsu IDs. Valid hash results play through MiHubX's P2P engine; availability and rights remain provider/source-dependent.",
     ),
     ProviderPreset(
         "Orion", "https://5a0d1888fa64-orion.baby-beamup.club/manifest.json", null,
-        "Requires Orion configuration/API key. Manifest advertises torrent, Usenet and hoster links; MiHubX does not configure Orion automatically, and torrent hashes need an engine.",
+        "Requires Orion configuration/API key. Manifest advertises torrent, Usenet and hoster links; MiHubX does not configure Orion automatically, but valid torrent hashes can use its built-in P2P engine.",
     ),
     ProviderPreset(
         "CineTorrent", "https://150203dd784e-cinetorrent-addon.baby-beamup.club/manifest.json", null,
-        "Manifest advertises multilingual torrent streams for IMDb IDs; it says series support is still coming. Torrent hashes need an engine.",
+        "Manifest advertises multilingual torrent streams for IMDb IDs; it says series support is still coming. Valid hashes use MiHubX's on-device P2P engine.",
     ),
     ProviderPreset(
         "Debrid Search", "https://68d69db7dc40-debrid-search.baby-beamup.club/manifest.json", null,
@@ -140,7 +140,7 @@ val providerPresets = listOf(
     ),
     ProviderPreset(
         "StreamX", "https://streamx.electron.al/manifest.json", null,
-        "Manifest advertises filtered torrent results and optional TorBox/Real-Debrid support for IMDb IDs. Torrent hashes need an engine; configuration/availability may vary.",
+        "Manifest advertises filtered torrent results and optional TorBox/Real-Debrid support for IMDb IDs. Valid hashes use MiHubX's local P2P engine; configuration and availability may vary.",
     ),
     ProviderPreset(
         "Intelligent Debrid Search", "https://intell-debridsearch.nepiraw.com/manifest.json", null,

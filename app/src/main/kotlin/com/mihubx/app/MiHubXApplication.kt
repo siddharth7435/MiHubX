@@ -13,6 +13,7 @@ class MiHubXApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         graph = AppGraph(this)
+        com.mihubx.app.data.TorrentPlayback.initialize(this)
         logPreviousProcessExit()
     }
 

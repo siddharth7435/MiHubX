@@ -623,12 +623,13 @@ private fun PlayerOptionsPanel(
                 }
             }
             "streams" -> {
-                val alternatives = streamChoices.filter { it.playableUrl != null }
+                val alternatives = streamChoices.filter { it.isPlayable }
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Choose a source manually. If this source supports seeking, playback resumes at the current position.", color = Color.White.copy(alpha = .76f), fontSize = 10.sp, lineHeight = 14.sp)
-                    if (alternatives.isEmpty()) Text("No direct HTTPS alternatives are available for this title or episode.", color = Color.White, fontSize = 11.sp)
+                    Text("Choose a source manually. Torrent sources use P2P and may buffer if peers are unavailable.", color = Color.White.copy(alpha = .76f), fontSize = 10.sp, lineHeight = 14.sp)
+                    if (alternatives.isEmpty()) Text("No compatible HTTPS or torrent alternatives are available for this title or episode.", color = Color.White, fontSize = 11.sp)
                     alternatives.forEach { choice ->
-                        TrackOptionRow("${if (choice.playableUrl == activeUrl) "✓ " else ""}${choice.label} · ${choice.advisoryRank.tags.firstOrNull() ?: "source"}", choice.playableUrl == activeUrl) {
+                        val selected = choice.playableUrl != null && choice.playableUrl == activeUrl
+                        TrackOptionRow("${if (selected) "✓ " else ""}${choice.label} · ${if (choice.torrentPlayable) "P2P" else choice.advisoryRank.tags.firstOrNull() ?: "source"}", selected) {
                             val position = player.currentPosition.coerceAtLeast(0L)
                             onSelectStream(choice, position)
                             onClose()

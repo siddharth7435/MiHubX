@@ -696,23 +696,23 @@ private fun DetailsOverlay(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("PLAYBACK SOURCES", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .7.sp)
-                        Text("${detail.streams.size} result${if (detail.streams.size == 1) "" else "s"} · ${detail.streams.count { it.playableUrl != null }} direct HTTPS", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+                        Text("${detail.streams.size} result${if (detail.streams.size == 1) "" else "s"} · ${detail.streams.count { it.isPlayable }} playable · ${detail.streams.count { it.playableUrl != null }} HTTPS", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
                     }
                     if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
                 }
-                Text("Sources depend on enabled add-ons and supported IDs. Only direct HTTPS URLs reach Media3; Torrentio infoHash results need a local torrent streaming engine, which MiHubX does not currently include.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("Direct HTTPS sources go to Media3. Valid infoHash sources use MiHubX's on-device BitTorrent engine and a loopback HTTP stream. Torrent playback is P2P: peers can see your network IP, availability depends on the swarm, and data usage may be substantial.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
-                val bestPlayableUrl = detail.streams.firstOrNull { it.playableUrl != null }?.playableUrl
+                val bestChoice = detail.streams.firstOrNull { it.isPlayable }
                 detail.streams.forEach { choice ->
-                    val available = choice.playableUrl != null
+                    val available = choice.isPlayable
                     val unavailableLabel = when {
                         !choice.stream.infoHash.isNullOrBlank() -> "P2P"
                         choice.stream.url?.startsWith("http://", ignoreCase = true) == true -> "HTTP"
                         else -> "UNAVAILABLE"
                     }
-                    val bestPlayable = available && choice.playableUrl == bestPlayableUrl
+                    val bestPlayable = available && choice == bestChoice
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -797,8 +797,8 @@ private fun DetailsMetadata(item: MediaRef, detail: com.mihubx.app.data.DetailSt
             Text(detail.details.genres.joinToString("  ·  ") { it.name }, color = Muted, fontSize = 12.sp)
         }
         Spacer(Modifier.height(13.dp))
-        val bestReady = detail.streams.any { it.playableUrl != null }
-        val torrentOnly = detail.streams.any { !it.stream.infoHash.isNullOrBlank() } && !bestReady
+        val bestReady = detail.streams.any { it.isPlayable }
+        val torrentOnly = detail.streams.any { it.torrentPlayable } && !detail.streams.any { it.playableUrl != null }
         ActionChip(
             when { bestReady -> "▶  PLAY BEST SOURCE"; detail.loading -> "SEARCHING FOR SOURCES…"; torrentOnly -> "P2P SOURCE · SEE OPTIONS BELOW"; else -> "NO DIRECT SOURCE AVAILABLE" },
             selected = bestReady,
@@ -928,7 +928,7 @@ private fun SettingsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, 
             Text(state.tmdbStatus, color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
         }
         Spacer(Modifier.height(12.dp))
-        SectionPanel("PLAYBACK SCOPE", "Direct HTTPS sources are sent to Media3. infoHash/P2P results still need a local torrent engine, which MiHubX does not package. The optional Webtor manifest streams from Webtor's servers and its manifest requires paid-plan configuration; installing it alone does not enable playback. Codec support depends on your Android device.") { }
+        SectionPanel("PLAYBACK SCOPE", "Direct HTTPS sources are sent to Media3. Valid infoHash results can use MiHubX's bundled on-device libtorrent engine and local range-stream bridge; this is genuine peer-to-peer traffic, not a debrid relay. Peers can see your connection IP, availability depends on the swarm, and mobile/TV networks may restrict peer traffic. The optional Webtor manifest uses Webtor's servers and requires paid-plan configuration. Codec support still depends on your Android device.") { }
         Spacer(Modifier.height(12.dp))
         SectionPanel("PRIVACY & PROVIDERS", "Add-ons are independent third-party services. When searched, they receive your search term; stream and metadata requests send the selected content ID. MiHubX does not forward the TMDB token to add-ons. Review each provider before enabling it.") { }
         Spacer(Modifier.height(20.dp))

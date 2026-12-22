@@ -101,6 +101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var detailsRequestId = 0L
     private var episodeRequestId = 0L
     private var streamRequestId = 0L
+    private var playbackRequestId = 0L
     private val _state = MutableStateFlow(
         AppUiState(
             tmdbConfigured = !graph.secureStore.getTmdbToken().isNullOrBlank(),
@@ -537,7 +538,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val unique = returned.distinctBy { it.playableUrl ?: "${it.providerKey}:${it.stream.infoHash}" }
                 .sortedWith(compareByDescending<StreamChoice> { it.advisoryRank })
             val failures = outcomes.count { it.second.isFailure }
-            val playable = unique.count { it.playableUrl != null }
+            val playable = unique.count(StreamChoice::isPlayable)
             if (requestId != streamRequestId) return@launch
             val activeDetail = _state.value.details
             if (activeDetail == null || activeDetail.item.key != item.key || activeDetail.selectedSeason != season || activeDetail.selectedEpisode != episode) return@launch
@@ -548,16 +549,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 failures == compatible.size -> "All $failures compatible provider request(s) failed. Check provider configuration, network access, and manifest status, then refresh."
                 failures > 0 && unique.isEmpty() -> "$failures of ${compatible.size} compatible provider request(s) failed; the others returned no streams. Check provider status/configuration."
                 unique.isEmpty() -> "${compatible.size} compatible provider(s) responded with no stream results for this title/episode."
-                playable == 0 && unique.any { !it.stream.infoHash.isNullOrBlank() } -> "${unique.size} stream result(s) were returned, including P2P torrent sources. An infoHash is not a media URL: Stremio resolves it through its local torrent streaming server first. MiHubX does not yet embed that engine, so only direct HTTPS results can play."
-                playable == 0 && unique.any { it.stream.url?.startsWith("http://", ignoreCase = true) == true } -> "${unique.size} result(s) contain HTTP links. MiHubX blocks cleartext media and only passes HTTPS URLs to the player."
-                playable == 0 -> "${unique.size} stream result(s) were returned, but none is a supported direct HTTPS source."
+                playable == 0 && unique.any { !it.stream.infoHash.isNullOrBlank() } -> "${unique.size} result(s) include a torrent hash, but it is malformed and cannot be started."
+                playable == 0 && unique.any { it.stream.url?.startsWith("http://", ignoreCase = true) == true } -> "${unique.size} result(s) contain HTTP links. MiHubX blocks cleartext remote media; use a provider's HTTPS or torrent result."
+                playable == 0 -> "${unique.size} stream result(s) were returned, but none is a supported direct HTTPS URL or valid torrent hash."
                 else -> null
             }
             _state.update { state -> state.copy(details = state.details?.copy(streams = unique, loading = false, error = diagnostic)) }
             if (autoPlay) {
-                val nextChoice = unique.firstOrNull { it.playableUrl != null }
+                val nextChoice = unique.firstOrNull(StreamChoice::isPlayable)
                 if (nextChoice != null) play(nextChoice)
-                else _state.update { it.copy(toast = "No direct HTTPS stream was returned for the next episode.") }
+                else _state.update { it.copy(toast = "No playable HTTPS or torrent stream was returned for the next episode.") }
             }
         }
     }
@@ -606,19 +607,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playBestStream() {
-        val best = _state.value.details?.streams?.firstOrNull { it.playableUrl != null }
+        val best = _state.value.details?.streams?.firstOrNull(StreamChoice::isPlayable)
         if (best == null) {
-            _state.update { it.copy(toast = "No direct HTTPS source is ready yet. Wait for source search or choose a compatible result.") }
+            _state.update { it.copy(toast = "No playable HTTPS or torrent source is ready. Wait for source search or choose a compatible result.") }
             return
         }
         play(best)
     }
 
     fun play(choice: StreamChoice, resumePositionMs: Long? = null) {
-        val url = choice.playableUrl ?: run {
-            _state.update { it.copy(toast = "This result is not a direct HTTPS source supported by the player.") }
+        val requestId = ++playbackRequestId
+        val directUrl = choice.playableUrl
+        if (directUrl != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { TorrentPlayback.stop() }
+                withContext(Dispatchers.Main) {
+                    if (requestId == playbackRequestId) activatePlayer(choice, directUrl, resumePositionMs)
+                }
+            }
             return
         }
+        if (!choice.torrentPlayable) {
+            _state.update { it.copy(toast = "This result is neither a valid torrent hash nor a supported direct HTTPS source.") }
+            return
+        }
+        _state.update { it.copy(toast = "Starting on-device torrent engine… BitTorrent peers can see your connection IP.") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val fileIndex = runCatching { choice.stream.behaviorHints?.get("fileIdx")?.asInt?.takeIf { it >= 0 } }.getOrNull()
+                TorrentPlayback.prepare(checkNotNull(choice.torrentInfoHash), choice.torrentTrackers, fileIndex)
+            }
+            if (result.isFailure) runCatching { TorrentPlayback.stop() }
+            withContext(Dispatchers.Main) {
+                if (requestId != playbackRequestId) return@withContext
+                result.onSuccess { localUrl -> activatePlayer(choice, localUrl, resumePositionMs) }
+                    .onFailure { error -> _state.update { it.copy(toast = "Torrent startup failed: ${error.message?.take(140) ?: "no peers or metadata"}") } }
+            }
+        }
+    }
+
+    private fun activatePlayer(choice: StreamChoice, url: String, resumePositionMs: Long?) {
         val progressId = "${choice.type}:${choice.mediaId}"
         val detail = _state.value.details
         val episode = detail?.takeIf { it.item.mediaType == "tv" }?.let { selected ->
@@ -669,7 +697,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun closePlayer() = _state.update { it.copy(playerUrl = null, playerProgressId = "", playerResumePositionMs = null, playerSubtitles = emptyList()) }
+    fun closePlayer() {
+        playbackRequestId++
+        _state.update { it.copy(playerUrl = null, playerProgressId = "", playerResumePositionMs = null, playerSubtitles = emptyList()) }
+        viewModelScope.launch(Dispatchers.IO) { TorrentPlayback.stop() }
+    }
     fun closeDetails() {
         detailsJob?.cancel()
         streamScanJob?.cancel()
