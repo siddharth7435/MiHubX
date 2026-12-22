@@ -80,6 +80,7 @@ data class AppUiState(
     val playerUrl: String? = null,
     val playerTitle: String = "",
     val playerProgressId: String = "",
+    val playerResumePositionMs: Long? = null,
     val playerSubtitles: List<AddonSubtitle> = emptyList(),
     val toast: String? = null,
 )
@@ -504,7 +505,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(continueWatching = continueStore.put(entry)) }
     }
 
-    fun play(choice: StreamChoice) {
+    fun playBestStream() {
+        val best = _state.value.details?.streams?.firstOrNull { it.playableUrl != null }
+        if (best == null) {
+            _state.update { it.copy(toast = "No direct HTTPS source is ready yet. Wait for source search or choose a compatible result.") }
+            return
+        }
+        play(best)
+    }
+
+    fun play(choice: StreamChoice, resumePositionMs: Long? = null) {
         val url = choice.playableUrl ?: run {
             _state.update { it.copy(toast = "This result is not a direct HTTPS source supported by the player.") }
             return
@@ -517,7 +527,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val displayTitle = listOfNotNull(detail?.item?.title, episode).joinToString(" — ").ifBlank { choice.label }
         _state.update {
-            it.copy(playerUrl = url, playerTitle = displayTitle, playerProgressId = progressId, playerSubtitles = choice.stream.subtitles, toast = null)
+            it.copy(playerUrl = url, playerTitle = displayTitle, playerProgressId = progressId, playerResumePositionMs = resumePositionMs, playerSubtitles = choice.stream.subtitles, toast = null)
         }
         viewModelScope.launch {
             val providers = graph.database.addons().enabled()
@@ -559,7 +569,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun closePlayer() = _state.update { it.copy(playerUrl = null, playerProgressId = "", playerSubtitles = emptyList()) }
+    fun closePlayer() = _state.update { it.copy(playerUrl = null, playerProgressId = "", playerResumePositionMs = null, playerSubtitles = emptyList()) }
     fun closeDetails() {
         detailsJob?.cancel()
         streamScanJob?.cancel()

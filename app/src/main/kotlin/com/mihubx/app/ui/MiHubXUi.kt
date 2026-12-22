@@ -135,8 +135,11 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 subtitles = state.playerSubtitles,
                 isSeries = state.details?.item?.mediaType == "tv",
                 progressId = state.playerProgressId,
+                resumePositionMs = state.playerResumePositionMs,
+                streamChoices = state.details?.streams.orEmpty(),
                 onClose = viewModel::closePlayer,
                 onNextEpisode = viewModel::playNextEpisode,
+                onSelectStream = { choice, resumeMs -> viewModel.play(choice, resumeMs) },
                 onProgress = viewModel::recordPlaybackProgress,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -762,6 +765,15 @@ private fun DetailsMetadata(item: MediaRef, detail: com.mihubx.app.data.DetailSt
             Spacer(Modifier.height(7.dp))
             Text(detail.details.genres.joinToString("  ·  ") { it.name }, color = Muted, fontSize = 12.sp)
         }
+        Spacer(Modifier.height(13.dp))
+        val bestReady = detail.streams.any { it.playableUrl != null }
+        val torrentOnly = detail.streams.any { !it.stream.infoHash.isNullOrBlank() } && !bestReady
+        ActionChip(
+            when { bestReady -> "▶  PLAY BEST SOURCE"; detail.loading -> "SEARCHING FOR SOURCES…"; torrentOnly -> "P2P SOURCE · SEE OPTIONS BELOW"; else -> "NO DIRECT SOURCE AVAILABLE" },
+            selected = bestReady,
+            enabled = bestReady,
+            onClick = vm::playBestStream,
+        )
         Spacer(Modifier.height(13.dp))
         Text(item.overview?.ifBlank { "No synopsis available." } ?: "No synopsis available.", color = Color(0xFFD1D3D7), fontSize = 14.sp, lineHeight = 22.sp, maxLines = 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 720.dp))
         Spacer(Modifier.height(18.dp))

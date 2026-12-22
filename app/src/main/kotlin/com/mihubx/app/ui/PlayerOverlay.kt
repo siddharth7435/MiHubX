@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -100,6 +101,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.mihubx.app.data.StreamChoice
 import com.mihubx.app.data.SubtitleDelayRenderersFactory
 import com.mihubx.protocol.AddonSubtitle
 import kotlinx.coroutines.delay
@@ -119,8 +121,11 @@ fun PlayerOverlay(
     subtitles: List<AddonSubtitle>,
     isSeries: Boolean,
     progressId: String,
+    resumePositionMs: Long?,
+    streamChoices: List<StreamChoice>,
     onClose: () -> Unit,
     onNextEpisode: () -> Unit,
+    onSelectStream: (StreamChoice, resumePositionMs: Long) -> Unit,
     onProgress: (progressId: String, positionMs: Long, durationMs: Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -144,7 +149,9 @@ fun PlayerOverlay(
     }
     val prefs = remember(context) { context.getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE) }
     val playbackKey = remember(progressId, url, title) { hashKey(progressId.ifBlank { "$title|$url" }) }
-    val savedPosition = remember(playbackKey) { prefs.getLong("position_$playbackKey", 0L) }
+    val savedPosition = remember(playbackKey, url, resumePositionMs) {
+        resumePositionMs?.coerceAtLeast(0L) ?: prefs.getLong("position_$playbackKey", 0L)
+    }
     val delayUs = remember(playbackKey) { AtomicLong(prefs.getLong("subtitle_delay_$playbackKey", 0L)) }
     val preferredAudio = remember { prefs.getString("audio_language", null) }
     val preferredText = remember { prefs.getString("subtitle_language", null) }
@@ -218,6 +225,7 @@ fun PlayerOverlay(
     val infoFocusRequester = remember { FocusRequester() }
     val audioFocusRequester = remember { FocusRequester() }
     val subtitleFocusRequester = remember { FocusRequester() }
+    val streamFocusRequester = remember { FocusRequester() }
     val syncFocusRequester = remember { FocusRequester() }
     var scrubbing by remember { mutableStateOf(false) }
     var scrubMs by remember { mutableStateOf(0L) }
@@ -255,6 +263,8 @@ fun PlayerOverlay(
                     if (player.isCurrentMediaItemSeekable) {
                         if (player.duration > savedPosition + 10_000L) player.seekTo(savedPosition)
                         else if (player.duration > 0 && player.duration != C.TIME_UNSET) prefs.edit().remove("position_$playbackKey").apply()
+                    } else if (savedPosition > 10_000L) {
+                        seekMessage = "This source cannot seek; playback started at the beginning."
                     }
                     // Keep the saved resume point if this particular source cannot seek; another
                     // selected source for the same title may support Range requests.
@@ -462,6 +472,11 @@ fun PlayerOverlay(
                             onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(subtitleFocusRequester),
                         )
                         PlayerIconControl(
+                            Icons.Filled.SwapHoriz, "STREAM",
+                            onClick = { panelReturnRequester = streamFocusRequester; panel = "streams" },
+                            onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(streamFocusRequester),
+                        )
+                        PlayerIconControl(
                             Icons.Filled.Sync, "SYNC ${delayText(delayUs.get())}",
                             onClick = { panelReturnRequester = syncFocusRequester; panel = "sync" },
                             onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(syncFocusRequester),
@@ -484,7 +499,8 @@ fun PlayerOverlay(
         panel?.let { selectedPanel ->
             PlayerOptionsPanel(
                 panel = selectedPanel, tracks = tracks, player = player, prefs = prefs, delayUs = delayUs,
-                playbackKey = playbackKey, onClose = { panel = null }, panelFocusRequester = panelFocusRequester,
+                playbackKey = playbackKey, streamChoices = streamChoices, activeUrl = url,
+                onSelectStream = onSelectStream, onClose = { panel = null }, panelFocusRequester = panelFocusRequester,
                 modifier = Modifier.align(Alignment.Center).fillMaxWidth(if (compact) .94f else .72f),
             )
         }
@@ -536,13 +552,15 @@ private fun PlayerIconControl(
 @Composable
 private fun PlayerOptionsPanel(
     panel: String, tracks: Tracks, player: ExoPlayer, prefs: SharedPreferences, delayUs: AtomicLong,
-    playbackKey: String, onClose: () -> Unit, panelFocusRequester: FocusRequester, modifier: Modifier,
+    playbackKey: String, streamChoices: List<StreamChoice>, activeUrl: String,
+    onSelectStream: (StreamChoice, resumePositionMs: Long) -> Unit,
+    onClose: () -> Unit, panelFocusRequester: FocusRequester, modifier: Modifier,
 ) {
     val type = when (panel) { "audio" -> C.TRACK_TYPE_AUDIO; "text" -> C.TRACK_TYPE_TEXT; else -> C.TRACK_TYPE_UNKNOWN }
     val options = if (type == C.TRACK_TYPE_UNKNOWN) emptyList() else trackOptions(tracks, type)
     Column(modifier.heightIn(max = 430.dp).focusGroup().background(PlayerPanel, RoundedCornerShape(18.dp)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(when (panel) { "audio" -> "AUDIO & LANGUAGE"; "text" -> "SUBTITLES"; "sync" -> "SUBTITLE SYNC"; else -> "PLAYBACK DETAILS" }, color = PlayerRed, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            Text(when (panel) { "audio" -> "AUDIO & LANGUAGE"; "text" -> "SUBTITLES"; "streams" -> "CHANGE STREAM"; "sync" -> "SUBTITLE SYNC"; else -> "PLAYBACK DETAILS" }, color = PlayerRed, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Spacer(Modifier.weight(1f)); PlayerIconControl(
                 Icons.Filled.Close, "CLOSE", onClick = onClose,
                 modifier = Modifier.focusRequester(panelFocusRequester),
@@ -568,6 +586,20 @@ private fun PlayerOptionsPanel(
                             if (type == C.TRACK_TYPE_TEXT) prefs.edit().putBoolean("subtitle_disabled", false).apply()
                             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                                 .apply { if (type == C.TRACK_TYPE_AUDIO) setPreferredAudioLanguage(lang) else setPreferredTextLanguage(lang) }.build()
+                        }
+                    }
+                }
+            }
+            "streams" -> {
+                val alternatives = streamChoices.filter { it.playableUrl != null }
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Choose a source manually. If this source supports seeking, playback resumes at the current position.", color = Color.White.copy(alpha = .76f), fontSize = 10.sp, lineHeight = 14.sp)
+                    if (alternatives.isEmpty()) Text("No direct HTTPS alternatives are available for this title or episode.", color = Color.White, fontSize = 11.sp)
+                    alternatives.forEach { choice ->
+                        TrackOptionRow("${if (choice.playableUrl == activeUrl) "✓ " else ""}${choice.label} · ${choice.advisoryRank.tags.firstOrNull() ?: "source"}", choice.playableUrl == activeUrl) {
+                            val position = player.currentPosition.coerceAtLeast(0L)
+                            onSelectStream(choice, position)
+                            onClose()
                         }
                     }
                 }
