@@ -23,6 +23,7 @@ import com.mihubx.protocol.AddonSubtitle
 import com.mihubx.protocol.ManifestParseResult
 import com.mihubx.protocol.ManifestParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +80,8 @@ data class AppUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as MiHubXApplication).graph
+    private var searchJob: Job? = null
+    private var searchRequestId = 0L
     private val _state = MutableStateFlow(AppUiState(tmdbConfigured = !graph.secureStore.getTmdbToken().isNullOrBlank()))
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
@@ -243,27 +246,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runSearch(page: Int = 1, append: Boolean = false) {
         val s = _state.value
-        if (s.searchDraft.isBlank()) return
+        if (s.searchDraft.isBlank()) {
+            searchJob?.cancel()
+            searchRequestId++
+            _state.update { it.copy(searchBusy = false, searchResults = BrowsePageState()) }
+            return
+        }
         if (!graph.secureStore.getTmdbToken().isNullOrBlank()) {
+            searchJob?.cancel()
+            val requestId = ++searchRequestId
             _state.update { it.copy(searchBusy = true, searchResults = it.searchResults.copy(error = null)) }
-            viewModelScope.launch {
-                runCatching { graph.tmdbRepository.searchPage(s.searchDraft, s.searchMode, page) }
-                    .onSuccess { result ->
+            searchJob = viewModelScope.launch {
+                val result = runCatching { graph.tmdbRepository.searchPage(s.searchDraft, s.searchMode, page) }
+                if (requestId != searchRequestId) return@launch
+                result
+                    .onSuccess { resultPage ->
                         _state.update { state ->
-                            val items = if (append) mergeMedia(state.searchResults.items + result.items) else result.items
-                            state.copy(searchBusy = false, searchResults = BrowsePageState(items, result.page, result.totalPages, false))
+                            val items = if (append) mergeMedia(state.searchResults.items + resultPage.items) else resultPage.items
+                            state.copy(searchBusy = false, searchResults = BrowsePageState(items, resultPage.page, resultPage.totalPages, false))
                         }
                     }
                     .onFailure { error -> _state.update { it.copy(searchBusy = false, searchResults = it.searchResults.copy(error = error.message?.take(160) ?: "Search failed")) } }
             }
-        } else _state.update { it.copy(searchResults = BrowsePageState(error = "Add a TMDB Read Access Token in Settings to search.")) }
+        } else {
+            searchJob?.cancel()
+            searchRequestId++
+            _state.update { it.copy(searchBusy = false, searchResults = BrowsePageState(error = "Add a TMDB Read Access Token in Settings to search.")) }
+        }
     }
 
     fun setSearchDraft(value: String) = _state.update { it.copy(searchDraft = value) }
     fun setSearchMode(value: String) = _state.update { it.copy(searchMode = value) }
     fun nextSearchPage() {
-        val page = _state.value.searchResults
-        if (!page.loading && page.page < page.totalPages) runSearch(page.page + 1, true)
+        val current = _state.value
+        val page = current.searchResults
+        if (!current.searchBusy && !page.loading && page.page < page.totalPages) runSearch(page.page + 1, true)
     }
 
     fun openDetails(item: MediaRef) {

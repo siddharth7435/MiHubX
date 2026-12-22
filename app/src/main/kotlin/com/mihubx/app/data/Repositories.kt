@@ -19,9 +19,45 @@ import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 private const val MAX_RESPONSE_BYTES = 1_500_000L
+private val SEARCH_YEAR = Regex("\\b(?:18\\d{2}|19\\d{2}|20\\d{2}|2100)\\b")
+
+private fun titleRelevance(title: TmdbTitle, query: String, year: Int?): Int {
+    val normalizedQuery = normalizeSearchText(query)
+    if (normalizedQuery.isBlank()) return 0
+    val queryTerms = normalizedQuery.split(' ').filter(String::isNotBlank).distinct()
+    val candidates = listOfNotNull(title.displayTitle, title.originalTitle, title.originalName)
+        .map(::normalizeSearchText).filter(String::isNotBlank)
+    val resultYear = title.year?.toIntOrNull()
+    var score = 0
+    candidates.forEach { candidate ->
+        val phraseScore = when {
+            candidate == normalizedQuery -> 10_000
+            candidate.startsWith(normalizedQuery) -> 8_000
+            candidate.contains(normalizedQuery) -> 7_000
+            else -> 0
+        }
+        val words = candidate.split(' ').toSet()
+        val matchedTerms = queryTerms.count { term ->
+            words.any { word -> word == term || word.startsWith(term) || (term.length >= 4 && word.contains(term)) }
+        }
+        val tokenScore = if (queryTerms.isEmpty()) 0 else matchedTerms * 500 + matchedTerms * 1_000 / queryTerms.size
+        score = maxOf(score, phraseScore, tokenScore)
+    }
+    if (year != null) score += if (year == resultYear) 700 else if (resultYear == null) 0 else -150
+    return score
+}
+
+private fun normalizeSearchText(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFD)
+    .replace(Regex("\\p{Mn}+"), "")
+    .lowercase(Locale.ROOT)
+    .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+    .trim()
+    .replace(Regex("\\s+"), " ")
 
 private val baseHttpClient: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(12, TimeUnit.SECONDS)
@@ -241,18 +277,27 @@ class TmdbRepository(private val api: TmdbApi, private val cacheDao: MetadataCac
     }
 
     suspend fun searchPage(query: String, type: String, page: Int): MediaPage = withContext(Dispatchers.IO) {
-        val q = query.trim()
-        if (q.isEmpty()) return@withContext MediaPage(emptyList(), page, 1)
+        val rawQuery = query.trim()
+        if (rawQuery.isEmpty()) return@withContext MediaPage(emptyList(), page, 1)
+        val yearMatch = SEARCH_YEAR.find(rawQuery)
+        val year = yearMatch?.value?.toIntOrNull()
+        val textQuery = if (yearMatch != null) rawQuery.replaceRange(yearMatch.range, " ")
+            .replace(Regex("\\s+"), " ").trim().ifBlank { rawQuery } else rawQuery
         val response = when (type) {
-            "movie" -> api.searchMovies(q, page)
-            "tv" -> api.searchSeries(q, page)
+            "movie" -> api.searchMovies(textQuery, page, year = year)
+            "tv" -> api.searchSeries(textQuery, page, year = year)
             else -> {
-                val movies = api.searchMovies(q, page)
-                val series = api.searchSeries(q, page)
-                TmdbPage(page, (movies.results + series.results).sortedByDescending { it.rating ?: 0.0 }, maxOf(movies.totalPages, series.totalPages), movies.totalResults + series.totalResults)
+                val movies = api.searchMovies(textQuery, page, year = year)
+                val series = api.searchSeries(textQuery, page, year = year)
+                TmdbPage(page, movies.results + series.results, maxOf(movies.totalPages, series.totalPages), movies.totalResults + series.totalResults)
             }
         }
-        MediaPage(mergeMedia(response.results.map(TmdbTitle::toMediaRef)), response.page, response.totalPages.coerceAtLeast(1))
+        val ranked = response.results.sortedWith(
+            compareByDescending<TmdbTitle> { titleRelevance(it, textQuery, year) }
+                .thenByDescending { it.rating ?: 0.0 }
+                .thenByDescending { it.voteCount ?: 0 },
+        )
+        MediaPage(mergeMedia(ranked.map(TmdbTitle::toMediaRef)), response.page, response.totalPages.coerceAtLeast(1))
     }
 
     suspend fun discover(type: String, page: Int = 1, genreId: Int? = null, year: Int? = null): List<TmdbTitle> = withContext(Dispatchers.IO) {

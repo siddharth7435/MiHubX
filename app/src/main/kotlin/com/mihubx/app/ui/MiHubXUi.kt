@@ -62,11 +62,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusGroup
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -74,6 +76,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -111,10 +118,33 @@ fun MiHubXUi(viewModel: MainViewModel) {
         if (state.playerUrl != null) viewModel.closePlayer() else viewModel.closeDetails()
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Ink)) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Ink).onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyDown && event.key == Key.Back) {
+                when {
+                    state.playerUrl != null -> { viewModel.closePlayer(); true }
+                    state.details != null -> { viewModel.closeDetails(); true }
+                    else -> false
+                }
+            } else false
+        },
+    ) {
         val phoneLayout = maxWidth < 600.dp
-        if (phoneLayout) {
-            Column(Modifier.fillMaxSize()) {
+        when {
+            state.playerUrl != null -> PlayerOverlay(
+                url = state.playerUrl!!,
+                title = state.playerTitle,
+                subtitles = state.playerSubtitles,
+                isSeries = state.details?.item?.mediaType == "tv",
+                progressId = state.playerProgressId,
+                onClose = viewModel::closePlayer,
+                onNextEpisode = viewModel::playNextEpisode,
+                modifier = Modifier.fillMaxSize(),
+            )
+            state.details != null -> DetailsOverlay(
+                state.details!!, state.episodeRows, state.library, viewModel, Modifier.fillMaxSize(),
+            )
+            phoneLayout -> Column(Modifier.fillMaxSize()) {
                 Row(
                     Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -128,8 +158,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 }
                 PhoneNavigationBar(selected = state.tab, onSelect = viewModel::navigate)
             }
-        } else {
-            Row(Modifier.fillMaxSize()) {
+            else -> Row(Modifier.fillMaxSize()) {
                 NavigationRail(selected = state.tab, onSelect = viewModel::navigate)
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     Row(
@@ -145,22 +174,6 @@ fun MiHubXUi(viewModel: MainViewModel) {
                     }
                 }
             }
-        }
-
-        if (state.details != null) {
-            DetailsOverlay(state.details!!, state.episodeRows, state.library, viewModel, Modifier.fillMaxSize())
-        }
-        if (state.playerUrl != null) {
-            PlayerOverlay(
-                url = state.playerUrl!!,
-                title = state.playerTitle,
-                subtitles = state.playerSubtitles,
-                isSeries = state.details?.item?.mediaType == "tv",
-                progressId = state.playerProgressId,
-                onClose = viewModel::closePlayer,
-                onNextEpisode = viewModel::playNextEpisode,
-                modifier = Modifier.fillMaxSize(),
-            )
         }
         state.toast?.let { message ->
             Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp).background(PanelRaised, RoundedCornerShape(18.dp)).padding(horizontal = 22.dp, vertical = 12.dp)) {
@@ -419,12 +432,19 @@ private fun BrowseScreen(
 private fun SearchScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, modifier: Modifier) {
     val compact = LocalConfiguration.current.screenWidthDp < 600
     val columns = posterColumns(if (compact) 32 else 68)
+    val searchFieldFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(compact) {
+        if (!compact) {
+            withFrameNanos { }
+            searchFieldFocusRequester.requestFocus()
+        }
+    }
     Column(modifier.fillMaxSize().padding(horizontal = if (compact) 16.dp else 34.dp)) {
         Text("Search", color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
         Spacer(Modifier.height(13.dp))
         if (compact) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                InputField(state.searchDraft, vm::setSearchDraft, "Search movies and series", Modifier.weight(1f), onSearch = { vm.runSearch() })
+                InputField(state.searchDraft, vm::setSearchDraft, "Search movies and series", Modifier.weight(1f), onSearch = { vm.runSearch() }, fieldFocusRequester = searchFieldFocusRequester)
                 ActionChip("GO", onClick = { vm.runSearch() })
             }
             Row(
@@ -437,7 +457,7 @@ private fun SearchScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
             }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                InputField(state.searchDraft, vm::setSearchDraft, "Search movies and series", Modifier.weight(1f), onSearch = { vm.runSearch() })
+                InputField(state.searchDraft, vm::setSearchDraft, "Search movies and series", Modifier.weight(1f), onSearch = { vm.runSearch() }, fieldFocusRequester = searchFieldFocusRequester)
                 ActionChip("SEARCH", onClick = { vm.runSearch() })
                 listOf("all" to "All", "movie" to "Movies", "tv" to "Series").forEach { (value, label) ->
                     ActionChip(label, selected = state.searchMode == value, onClick = { vm.setSearchMode(value) })
@@ -487,9 +507,10 @@ private fun DetailsOverlay(
     val compact = LocalConfiguration.current.screenWidthDp < 600
     val detailsFocusRequester = remember { FocusRequester() }
     LaunchedEffect(detail.item.key) {
-        runCatching { detailsFocusRequester.requestFocus() }
+        withFrameNanos { }
+        detailsFocusRequester.requestFocus()
     }
-    Box(modifier.background(Ink.copy(alpha = .985f))) {
+    Box(modifier.background(Ink.copy(alpha = .985f)).focusGroup()) {
         item.backdropUrl?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(350.dp)) }
         Box(Modifier.fillMaxWidth().height(360.dp).background(Brush.verticalGradient(listOf(Color(0x44090B10), Ink))))
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = if (compact) 18.dp else 48.dp, end = if (compact) 18.dp else 45.dp, top = if (compact) 18.dp else 35.dp, bottom = 30.dp)) {
@@ -749,6 +770,7 @@ private fun SectionPanel(title: String, description: String, content: @Composabl
 private fun InputField(
     value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier,
     password: Boolean = false, onSearch: (() -> Unit)? = null,
+    fieldFocusRequester: FocusRequester? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
@@ -764,7 +786,9 @@ private fun InputField(
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(imeAction = if (onSearch != null) ImeAction.Search else ImeAction.Done),
             keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }, onDone = { onSearch?.invoke() }),
-            modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
+            modifier = Modifier.weight(1f)
+                .then(fieldFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+                .onFocusChanged { focused = it.isFocused },
             decorationBox = { inner ->
                 Box {
                     if (value.isEmpty()) Text(placeholder, color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

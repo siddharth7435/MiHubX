@@ -109,8 +109,8 @@ data class TmdbDetails(
 interface TmdbApi {
     @GET("trending/movie/week") suspend fun trendingMovies(@Query("language") language: String = "en-US"): TmdbPage<TmdbTitle>
     @GET("trending/tv/week") suspend fun trendingSeries(@Query("language") language: String = "en-US"): TmdbPage<TmdbTitle>
-    @GET("search/movie") suspend fun searchMovies(@Query("query") query: String, @Query("page") page: Int = 1, @Query("include_adult") includeAdult: Boolean = false): TmdbPage<TmdbTitle>
-    @GET("search/tv") suspend fun searchSeries(@Query("query") query: String, @Query("page") page: Int = 1): TmdbPage<TmdbTitle>
+    @GET("search/movie") suspend fun searchMovies(@Query("query") query: String, @Query("page") page: Int = 1, @Query("include_adult") includeAdult: Boolean = false, @Query("year") year: Int? = null): TmdbPage<TmdbTitle>
+    @GET("search/tv") suspend fun searchSeries(@Query("query") query: String, @Query("page") page: Int = 1, @Query("first_air_date_year") year: Int? = null): TmdbPage<TmdbTitle>
     @GET("discover/movie") suspend fun discoverMovies(@Query("page") page: Int = 1, @Query("with_genres") genreId: Int? = null, @Query("primary_release_year") year: Int? = null): TmdbPage<TmdbTitle>
     @GET("discover/tv") suspend fun discoverSeries(@Query("page") page: Int = 1, @Query("with_genres") genreId: Int? = null, @Query("first_air_date_year") year: Int? = null): TmdbPage<TmdbTitle>
     @GET("genre/movie/list") suspend fun movieGenres(): TmdbGenreList
