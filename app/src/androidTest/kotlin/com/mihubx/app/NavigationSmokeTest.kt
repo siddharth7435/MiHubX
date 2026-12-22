@@ -1,8 +1,10 @@
 package com.mihubx.app
 
+import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -14,6 +16,19 @@ import org.junit.runner.RunWith
 class NavigationSmokeTest {
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun backReturnsToPreviousTabAndHomeDoesNotImmediatelyExit() {
+        compose.onNodeWithTag("nav-search").performClick()
+        compose.waitForIdle()
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("screen-heading").assertTextEquals("HOME")
+
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        compose.onNodeWithText("You're already at Home.").assertExists()
+    }
 
     @Test
     fun allPrimaryDestinationsOpenFromPhoneNavigation() {

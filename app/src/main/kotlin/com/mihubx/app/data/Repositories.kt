@@ -10,7 +10,10 @@ import com.mihubx.protocol.ManifestParseResult
 import com.mihubx.protocol.ManifestParser
 import com.mihubx.protocol.StremioResponseParser
 import com.mihubx.protocol.StremioRoutes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -23,7 +26,16 @@ import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-private const val MAX_RESPONSE_BYTES = 1_500_000L
+private const val MAX_RESPONSE_BYTES = 1_000_000L
+private const val MAX_PARALLEL_ADDON_REQUESTS = 3
+
+private suspend fun <T> runCatchingCancellable(block: suspend () -> T): Result<T> = try {
+    Result.success(block())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (failure: Exception) {
+    Result.failure(failure)
+}
 private val SEARCH_YEAR = Regex("\\b(?:18\\d{2}|19\\d{2}|20\\d{2}|2100)\\b")
 
 private fun titleRelevance(title: TmdbTitle, query: String, year: Int?): Int {
@@ -92,7 +104,7 @@ val providerPresets = listOf(
     ),
     ProviderPreset(
         "Torrentio", "https://torrentio.strem.fun/manifest.json", "https://torrentio.strem.fun/configure",
-        "Stream search for IMDb/Kitsu IDs. Only direct HTTP(S) results play in this MVP.",
+        "Stream search for IMDb/Kitsu IDs. Direct HTTPS results play; infoHash/P2P results need a separate torrent streaming engine.",
     ),
     ProviderPreset(
         "PlavioHD", "https://hd.plavio.site/manifest.json", "https://hd.plavio.site/configure",
@@ -110,13 +122,17 @@ class AddonRepository(
     private val gson: Gson = Gson(),
     private val http: OkHttpClient = baseHttpClient,
 ) {
+    // A provider scan fans out across add-ons. Bound it so low-memory TV devices do not
+    // retain a burst of response bodies and JSON trees at once.
+    private val requestSlots = Semaphore(MAX_PARALLEL_ADDON_REQUESTS)
+
     fun observeProviders() = dao.observeAll()
 
     suspend fun validateAndInstall(urlInput: String, configureUrlInput: String? = null): Result<ProviderRecord> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val url = canonicalManifestUrl(urlInput)
             val configureUrl = configureUrlInput?.trim()?.takeIf(String::isNotBlank)?.let(::canonicalHttpsUrl)
-            val raw = getText(url)
+            val raw = requestText(url)
             val manifest = when (val parsed = ManifestParser.parse(raw)) {
                 is ManifestParseResult.Valid -> parsed.manifest
                 is ManifestParseResult.Invalid -> error(parsed.reason)
@@ -130,9 +146,9 @@ class AddonRepository(
     }
 
     suspend fun refresh(provider: AddonEntity): Result<ProviderRecord> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: error("Saved manifest URL cannot be decrypted. Remove and add this provider again.")
-            val raw = getText(url)
+            val raw = requestText(url)
             val manifest = when (val parsed = ManifestParser.parse(raw)) {
                 is ManifestParseResult.Valid -> parsed.manifest
                 is ManifestParseResult.Invalid -> error(parsed.reason)
@@ -155,7 +171,7 @@ class AddonRepository(
         if (!manifest.supports("stream", type, id)) return@withContext emptyList()
         val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: return@withContext emptyList()
         val route = StremioRoutes.resourceUrl(url, "stream", type, id) ?: return@withContext emptyList()
-        StremioResponseParser.streams(getText(route.toString()))
+        StremioResponseParser.streams(requestText(route.toString()))
     }
 
     suspend fun getMeta(provider: AddonEntity, type: String, id: String): JsonObject? = withContext(Dispatchers.IO) {
@@ -163,7 +179,7 @@ class AddonRepository(
         if (!manifest.supports("meta", type, id)) return@withContext null
         val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: return@withContext null
         val route = StremioRoutes.resourceUrl(url, "meta", type, id) ?: return@withContext null
-        StremioResponseParser.meta(getText(route.toString()))
+        StremioResponseParser.meta(requestText(route.toString()))
     }
 
     suspend fun getSubtitles(provider: AddonEntity, type: String, id: String): List<AddonSubtitle> = withContext(Dispatchers.IO) {
@@ -171,7 +187,7 @@ class AddonRepository(
         if (!manifest.supports("subtitles", type, id)) return@withContext emptyList()
         val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: return@withContext emptyList()
         val route = StremioRoutes.resourceUrl(url, "subtitles", type, id) ?: return@withContext emptyList()
-        StremioResponseParser.subtitles(getText(route.toString()))
+        StremioResponseParser.subtitles(requestText(route.toString()))
     }
 
     suspend fun getCatalog(provider: AddonEntity, type: String, catalogId: String, extra: Map<String, String> = emptyMap()): List<JsonObject> = withContext(Dispatchers.IO) {
@@ -179,7 +195,7 @@ class AddonRepository(
         if (!manifest.supports("catalog", type)) return@withContext emptyList()
         val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: return@withContext emptyList()
         val route = StremioRoutes.catalogUrl(url, type, catalogId, extra) ?: return@withContext emptyList()
-        StremioResponseParser.metas(getText(route.toString()))
+        StremioResponseParser.metas(requestText(route.toString()))
     }
 
     fun configureUrl(provider: AddonEntity): String? = provider.configureUrlCipher?.let(secureStore::decryptOrNull)
@@ -200,6 +216,8 @@ class AddonRepository(
         if (!parsed.fragment.isNullOrEmpty()) error("Configure links must not contain fragments")
         return parsed.toString()
     }
+
+    private suspend fun requestText(url: String): String = requestSlots.withPermit { getText(url) }
 
     private fun getText(url: String): String {
         val parsed = url.toHttpUrlOrNull() ?: error("Invalid URL")

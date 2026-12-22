@@ -43,6 +43,12 @@ data class StreamChoice(
     val playableUrl: String? get() = stream.url?.trim()?.toHttpUrlOrNull()
         ?.takeIf { it.isHttps && it.host.isNotBlank() && it.username.isEmpty() && it.password.isEmpty() }
         ?.toString()
+    val transportDescription: String get() = when {
+        playableUrl != null -> "Direct HTTPS · Media3 candidate"
+        !stream.infoHash.isNullOrBlank() -> "Torrent/P2P · needs a local torrent streaming engine"
+        stream.url?.startsWith("http://", ignoreCase = true) == true -> "HTTP link blocked · only HTTPS playback is enabled"
+        else -> "Unsupported stream format"
+    }
     val advisoryRank: StreamAdvisoryRank get() = StreamAdvisoryRanker.rank(stream, providerName)
     val label: String get() = stream.name?.takeIf(String::isNotBlank)
         ?: stream.title?.lineSequence()?.firstOrNull()?.take(120)

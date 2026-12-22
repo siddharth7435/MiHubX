@@ -5,6 +5,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihubx.app.data.AppGraph
 import com.mihubx.app.data.BrowsePageState
+import com.mihubx.app.data.ContinueWatchingEntry
+import com.mihubx.app.data.ContinueWatchingStore
 import com.mihubx.app.data.DetailState
 import com.mihubx.app.data.GenreFilter
 import com.mihubx.app.data.HomeSection
@@ -22,6 +24,7 @@ import com.mihubx.app.data.toProviderRecord
 import com.mihubx.protocol.AddonSubtitle
 import com.mihubx.protocol.ManifestParseResult
 import com.mihubx.protocol.ManifestParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +56,7 @@ data class AppUiState(
     val homeError: String? = null,
     val providers: List<UiProvider> = emptyList(),
     val library: List<MediaRef> = emptyList(),
+    val continueWatching: List<ContinueWatchingEntry> = emptyList(),
     val tmdbConfigured: Boolean = false,
     val tmdbTokenDraft: String = "",
     val tmdbStatus: String = "Add a TMDB Read Access Token in Settings to enable live catalogs and search.",
@@ -82,13 +86,22 @@ data class AppUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as MiHubXApplication).graph
+    private val continueStore = ContinueWatchingStore(application)
     private var searchJob: Job? = null
+    private var homeLoadJob: Job? = null
+    private var providerCatalogJob: Job? = null
+    private var streamScanJob: Job? = null
     private var searchRequestId = 0L
     private var detailsJob: Job? = null
     private var detailsRequestId = 0L
     private var episodeRequestId = 0L
     private var streamRequestId = 0L
-    private val _state = MutableStateFlow(AppUiState(tmdbConfigured = !graph.secureStore.getTmdbToken().isNullOrBlank()))
+    private val _state = MutableStateFlow(
+        AppUiState(
+            tmdbConfigured = !graph.secureStore.getTmdbToken().isNullOrBlank(),
+            continueWatching = continueStore.all(),
+        ),
+    )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     init {
@@ -120,7 +133,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.tmdbConfigured) loadHome()
     }
 
+    private val tabHistory = mutableListOf<MainTab>()
+
     fun navigate(tab: MainTab) {
+        val current = _state.value.tab
+        if (current != tab) tabHistory.add(current)
+        showTab(tab)
+    }
+
+    fun navigateBack(): Boolean {
+        val current = _state.value
+        if (current.playerUrl != null) {
+            closePlayer()
+            return true
+        }
+        if (current.details != null) {
+            closeDetails()
+            return true
+        }
+        while (tabHistory.isNotEmpty()) {
+            val previous = tabHistory.removeAt(tabHistory.lastIndex)
+            if (previous != current.tab) {
+                showTab(previous)
+                return true
+            }
+        }
+        if (current.tab != MainTab.Home) {
+            showTab(MainTab.Home)
+            return true
+        }
+        return false
+    }
+
+    private fun showTab(tab: MainTab) {
+        if (tab != MainTab.Home) {
+            providerCatalogJob?.cancel()
+            providerCatalogJob = null
+        }
         _state.update { it.copy(tab = tab, toast = null) }
         when (tab) {
             MainTab.Home -> { loadHome(); loadProviderCatalogs() }
@@ -161,15 +210,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadHome() {
-        if (!graph.secureStore.getTmdbToken().isNullOrBlank()) {
-            _state.update { it.copy(homeLoading = true, homeError = null) }
-            viewModelScope.launch {
-                runCatching { graph.tmdbRepository.homeRows() }
-                    .onSuccess { sections ->
-                        _state.update { it.copy(homeSections = sections.map { (title, items) -> HomeSection(title, items.map(TmdbTitle::toMediaRef)) }, homeLoading = false, homeError = null) }
-                    }
-                    .onFailure { error -> _state.update { it.copy(homeLoading = false, homeError = error.message?.take(180) ?: "TMDB request failed") } }
-            }
+        if (graph.secureStore.getTmdbToken().isNullOrBlank()) return
+        homeLoadJob?.cancel()
+        _state.update { it.copy(homeLoading = true, homeError = null) }
+        homeLoadJob = viewModelScope.launch {
+            runCatchingCancellable { graph.tmdbRepository.homeRows() }
+                .onSuccess { sections ->
+                    _state.update { it.copy(homeSections = sections.map { (title, items) -> HomeSection(title, items.map(TmdbTitle::toMediaRef)) }, homeLoading = false, homeError = null) }
+                }
+                .onFailure { error -> _state.update { it.copy(homeLoading = false, homeError = error.message?.take(180) ?: "TMDB request failed") } }
         }
     }
 
@@ -179,7 +228,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadProviderCatalogs() {
-        viewModelScope.launch {
+        if (_state.value.tab != MainTab.Home) return
+        providerCatalogJob?.cancel()
+        providerCatalogJob = viewModelScope.launch {
             val enabled = graph.database.addons().enabled()
             val sections = supervisorScope {
                 val jobs = mutableListOf<kotlinx.coroutines.Deferred<HomeSection?>>()
@@ -187,8 +238,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest
                     manifest?.catalogs?.forEach { catalog ->
                         jobs += async {
-                            runCatching { graph.addonRepository.getCatalog(entity, catalog.type, catalog.id) }
-                                .getOrNull()?.mapNotNull { it.toMediaRef(entity.providerKey) }
+                            runCatchingCancellable { graph.addonRepository.getCatalog(entity, catalog.type, catalog.id) }
+                                .getOrNull()?.asSequence()?.take(40)?.mapNotNull { it.toMediaRef(entity.providerKey) }?.toList()
                                 ?.takeIf { it.isNotEmpty() }
                                 ?.let { HomeSection("${entity.name} · ${catalog.name}", it) }
                         }
@@ -196,7 +247,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 jobs.awaitAll().filterNotNull()
             }
-            if (sections.isNotEmpty()) {
+            if (sections.isNotEmpty() && _state.value.tab == MainTab.Home) {
                 val aggregate = HomeSection("From your add-ons", mergeMedia(sections.flatMap { it.items }))
                 _state.update { current ->
                     val tmdb = current.homeSections.filter { it.title.startsWith("Trending") }
@@ -289,8 +340,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!current.searchBusy && !page.loading && page.page < page.totalPages) runSearch(page.page + 1, true)
     }
 
-    fun openDetails(item: MediaRef) {
+    fun openDetails(item: MediaRef, resumeSeason: Int? = null, resumeEpisode: Int? = null) {
         detailsJob?.cancel()
+        streamScanJob?.cancel()
         val requestId = ++detailsRequestId
         episodeRequestId++
         streamRequestId++
@@ -316,17 +368,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (requestId != detailsRequestId) return@launch
             val enriched = details?.toMediaRef() ?: item
-            val initialSeason = details?.seasons?.firstOrNull { it.seasonNumber > 0 }?.seasonNumber ?: 1
+            val initialSeason = resumeSeason ?: details?.seasons?.firstOrNull { it.seasonNumber > 0 }?.seasonNumber ?: 1
+            val initialEpisode = resumeEpisode ?: 1
             _state.update {
                 it.copy(
-                    details = DetailState(enriched, details, loading = true, selectedSeason = initialSeason),
+                    details = DetailState(enriched, details, loading = true, selectedSeason = initialSeason, selectedEpisode = initialEpisode),
                     episodeRows = emptyList(), episodeLoading = false, episodeError = null,
                 )
             }
             if (details != null && details?.seasons?.any { it.seasonNumber > 0 } == true) {
                 loadEpisodes(details!!.id, initialSeason)
             }
-            loadStreams(enriched, details, initialSeason, 1)
+            loadStreams(enriched, details, initialSeason, initialEpisode)
         }
     }
 
@@ -366,8 +419,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun loadStreams(item: MediaRef, details: TmdbDetails?, season: Int, episode: Int, autoPlay: Boolean = false) {
         val requestId = ++streamRequestId
+        streamScanJob?.cancel()
         _state.update { it.copy(details = it.details?.copy(loading = true, error = null, streams = emptyList())) }
-        viewModelScope.launch {
+        streamScanJob = viewModelScope.launch {
             val providers = graph.database.addons().enabled()
             val base = details?.imdb ?: item.imdbId ?: item.tmdbId?.let { "tmdb:$it" }
                 ?: item.key.substringAfterLast(':').takeIf(String::isNotBlank)
@@ -380,10 +434,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val outcomes = supervisorScope {
                 compatible.map { entity -> async {
-                    entity to runCatching { graph.addonRepository.getStreams(entity, protocolType, id!!) }
+                    entity to runCatchingCancellable { graph.addonRepository.getStreams(entity, protocolType, id!!) }
                 } }.awaitAll()
             }
-            val returned = outcomes.flatMap { (entity, result) -> result.getOrDefault(emptyList()).map { StreamChoice(entity.providerKey, entity.name, it, id!!, protocolType) } }
+            val returned = outcomes.flatMap { (entity, result) -> result.getOrDefault(emptyList()).take(80).map { StreamChoice(entity.providerKey, entity.name, it, id!!, protocolType) } }
             val unique = returned.distinctBy { it.playableUrl ?: "${it.providerKey}:${it.stream.infoHash}" }
                 .sortedWith(compareByDescending<StreamChoice> { it.advisoryRank })
             val failures = outcomes.count { it.second.isFailure }
@@ -398,7 +452,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 failures == compatible.size -> "All $failures compatible provider request(s) failed. Check provider configuration, network access, and manifest status, then refresh."
                 failures > 0 && unique.isEmpty() -> "$failures of ${compatible.size} compatible provider request(s) failed; the others returned no streams. Check provider status/configuration."
                 unique.isEmpty() -> "${compatible.size} compatible provider(s) responded with no stream results for this title/episode."
-                playable == 0 -> "${unique.size} stream result(s) were returned, but none is a supported direct HTTP(S) source. Torrent-only results are not playable in this MVP."
+                playable == 0 && unique.any { !it.stream.infoHash.isNullOrBlank() } -> "${unique.size} stream result(s) were returned, including P2P torrent sources. An infoHash is not a media URL: Stremio resolves it through its local torrent streaming server first. MiHubX does not yet embed that engine, so only direct HTTPS results can play."
+                playable == 0 && unique.any { it.stream.url?.startsWith("http://", ignoreCase = true) == true } -> "${unique.size} result(s) contain HTTP links. MiHubX blocks cleartext media and only passes HTTPS URLs to the player."
+                playable == 0 -> "${unique.size} stream result(s) were returned, but none is a supported direct HTTPS source."
                 else -> null
             }
             _state.update { state -> state.copy(details = state.details?.copy(streams = unique, loading = false, error = diagnostic)) }
@@ -410,14 +466,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun resumeContinueWatching(entry: ContinueWatchingEntry) {
+        openDetails(entry.toMediaRef(), entry.seasonNumber, entry.episodeNumber)
+    }
+
+    fun removeContinueWatching(entry: ContinueWatchingEntry) {
+        _state.update { it.copy(continueWatching = continueStore.remove(entry.progressId)) }
+    }
+
+    fun recordPlaybackProgress(progressId: String, positionMs: Long, durationMs: Long) {
+        val current = _state.value
+        val detail = current.details ?: return
+        if (progressId.isBlank() || (current.playerProgressId.isNotBlank() && current.playerProgressId != progressId)) return
+        if (durationMs <= 0L) return
+        if (positionMs >= durationMs - 15_000L) {
+            _state.update { it.copy(continueWatching = continueStore.remove(progressId)) }
+            return
+        }
+        if (positionMs < 15_000L) return
+        val episode = if (detail.item.mediaType == "tv") current.episodeRows.firstOrNull { it.episodeNumber == detail.selectedEpisode } else null
+        val entry = ContinueWatchingEntry(
+            progressId = progressId,
+            title = detail.item.title,
+            mediaType = detail.item.mediaType,
+            tmdbId = detail.item.tmdbId,
+            imdbId = detail.item.imdbId ?: detail.details?.imdb,
+            posterUrl = detail.item.posterUrl,
+            backdropUrl = detail.item.backdropUrl,
+            overview = detail.item.overview,
+            year = detail.item.year,
+            seasonNumber = detail.selectedSeason.takeIf { detail.item.mediaType == "tv" },
+            episodeNumber = detail.selectedEpisode.takeIf { detail.item.mediaType == "tv" },
+            episodeTitle = episode?.name,
+            positionMs = positionMs,
+            durationMs = durationMs,
+        )
+        _state.update { it.copy(continueWatching = continueStore.put(entry)) }
+    }
+
     fun play(choice: StreamChoice) {
         val url = choice.playableUrl ?: run {
             _state.update { it.copy(toast = "This result is not a direct HTTPS source supported by the player.") }
             return
         }
         val progressId = "${choice.type}:${choice.mediaId}"
+        val detail = _state.value.details
+        val episode = detail?.takeIf { it.item.mediaType == "tv" }?.let { selected ->
+            val episodeTitle = _state.value.episodeRows.firstOrNull { it.episodeNumber == selected.selectedEpisode }?.name
+            "S${selected.selectedSeason} · E${selected.selectedEpisode}${episodeTitle?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()}"
+        }
+        val displayTitle = listOfNotNull(detail?.item?.title, episode).joinToString(" — ").ifBlank { choice.label }
         _state.update {
-            it.copy(playerUrl = url, playerTitle = choice.label, playerProgressId = progressId, playerSubtitles = choice.stream.subtitles, toast = null)
+            it.copy(playerUrl = url, playerTitle = displayTitle, playerProgressId = progressId, playerSubtitles = choice.stream.subtitles, toast = null)
         }
         viewModelScope.launch {
             val providers = graph.database.addons().enabled()
@@ -425,7 +525,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 providers.mapNotNull { entity ->
                     val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest ?: return@mapNotNull null
                     if (!manifest.supports("subtitles", choice.type, choice.mediaId)) return@mapNotNull null
-                    async<List<AddonSubtitle>> { runCatching { graph.addonRepository.getSubtitles(entity, choice.type, choice.mediaId) }.getOrDefault(emptyList()) }
+                    async<List<AddonSubtitle>> { runCatchingCancellable { graph.addonRepository.getSubtitles(entity, choice.type, choice.mediaId) }.getOrDefault(emptyList()).take(40) }
                 }.awaitAll().flatten()
             }
             if (_state.value.playerUrl == url && _state.value.playerProgressId == progressId) {
@@ -462,6 +562,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closePlayer() = _state.update { it.copy(playerUrl = null, playerProgressId = "", playerSubtitles = emptyList()) }
     fun closeDetails() {
         detailsJob?.cancel()
+        streamScanJob?.cancel()
         detailsRequestId++
         episodeRequestId++
         streamRequestId++
@@ -530,6 +631,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun LibraryEntity.toMediaRef() = MediaRef(key, title, mediaType = mediaType, overview = overview, posterUrl = posterUrl, backdropUrl = backdropUrl, year = year, rating = rating, tmdbId = tmdbId.takeIf { it > 0 }, imdbId = imdbId)
 
     private fun MediaRef.toLibraryEntity(key: String) = LibraryEntity(key, tmdbId ?: -1, mediaType, title, posterUrl, backdropUrl, overview, year, rating, imdbId)
+}
+
+private suspend fun <T> runCatchingCancellable(block: suspend () -> T): Result<T> = try {
+    Result.success(block())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (failure: Exception) {
+    Result.failure(failure)
 }
 
 private fun stremioType(mediaType: String): String = if (mediaType == "tv" || mediaType == "series") "series" else "movie"

@@ -94,6 +94,7 @@ import coil.compose.AsyncImage
 import com.mihubx.app.MainTab
 import com.mihubx.app.MainViewModel
 import com.mihubx.app.data.BrowsePageState
+import com.mihubx.app.data.ContinueWatchingEntry
 import com.mihubx.app.data.HomeSection
 import com.mihubx.app.data.MediaRef
 import com.mihubx.app.data.ProviderPreset
@@ -114,8 +115,8 @@ private val Line = Color(0xFF282F3A)
 @Composable
 fun MiHubXUi(viewModel: MainViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    BackHandler(enabled = state.playerUrl != null || state.details != null) {
-        if (state.playerUrl != null) viewModel.closePlayer() else viewModel.closeDetails()
+    BackHandler {
+        if (!viewModel.navigateBack()) viewModel.statusMessage("You're already at Home.")
     }
 
     BoxWithConstraints(
@@ -136,6 +137,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 progressId = state.playerProgressId,
                 onClose = viewModel::closePlayer,
                 onNextEpisode = viewModel::playNextEpisode,
+                onProgress = viewModel::recordPlaybackProgress,
                 modifier = Modifier.fillMaxSize(),
             )
             state.details != null -> DetailsOverlay(
@@ -182,6 +184,12 @@ fun MiHubXUi(viewModel: MainViewModel) {
 }
 
 private fun navTabTag(tab: MainTab) = "nav-${tab.label.lowercase().replace(' ', '-') }"
+
+private fun remainingTimeText(ms: Long): String {
+    val minutes = ms.coerceAtLeast(0L) / 60_000L
+    val hours = minutes / 60L
+    return if (hours > 0) "${hours}H ${minutes % 60}M" else "${minutes}M"
+}
 
 @Composable
 private fun tabVector(tab: MainTab) = when (tab) {
@@ -258,7 +266,7 @@ private fun PhoneNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
 @Composable
 private fun MainScreenContent(tab: MainTab, state: com.mihubx.app.AppUiState, vm: MainViewModel, modifier: Modifier = Modifier) {
     when (tab) {
-        MainTab.Home -> HomeScreen(state.homeSections, state.homeLoading, state.homeError, state.tmdbConfigured, vm, modifier)
+        MainTab.Home -> HomeScreen(state.homeSections, state.continueWatching, state.homeLoading, state.homeError, state.tmdbConfigured, vm, modifier)
         MainTab.Movies -> BrowseScreen("Movies", "movie", state.browse, state.genres, state.genreIndex, state.yearFilter, vm, modifier)
         MainTab.Series -> BrowseScreen("Series", "tv", state.browse, state.genres, state.genreIndex, state.yearFilter, vm, modifier)
         MainTab.Discover -> BrowseScreen("Discover", "movie", state.browse, state.genres, state.genreIndex, state.yearFilter, vm, modifier)
@@ -271,7 +279,8 @@ private fun MainScreenContent(tab: MainTab, state: com.mihubx.app.AppUiState, vm
 
 @Composable
 private fun HomeScreen(
-    sections: List<HomeSection>, loading: Boolean, error: String?, configured: Boolean, vm: MainViewModel, modifier: Modifier,
+    sections: List<HomeSection>, continueWatching: List<ContinueWatchingEntry>, loading: Boolean,
+    error: String?, configured: Boolean, vm: MainViewModel, modifier: Modifier,
 ) {
     Column(modifier.verticalScroll(rememberScrollState()).padding(bottom = 44.dp)) {
         val featured = sections.firstOrNull()?.items?.firstOrNull()
@@ -294,12 +303,56 @@ private fun HomeScreen(
                 }
             }
         }
+        if (continueWatching.isNotEmpty()) ContinueWatchingSection(continueWatching, vm)
         if (loading) StatusLine("Refreshing your catalog…", modifier = Modifier.padding(start = 36.dp, bottom = 16.dp))
         error?.let { StatusLine("TMDB: $it", modifier = Modifier.padding(start = 36.dp, bottom = 14.dp), warning = true) }
         if (sections.isEmpty() && !loading) {
             EmptyPanel("No catalog rows yet", "Add a provider that declares catalogs, or connect TMDB in Settings. Stream-only providers are queried from a title's details page.", Modifier.padding(horizontal = 34.dp))
         }
         sections.forEach { section -> MediaSection(section, vm) }
+    }
+}
+
+@Composable
+private fun ContinueWatchingSection(entries: List<ContinueWatchingEntry>, vm: MainViewModel) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+        Text("CONTINUE WATCHING", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp, modifier = Modifier.padding(start = 36.dp, bottom = 10.dp))
+        LazyRow(
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 34.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            items(entries, key = ContinueWatchingEntry::progressId) { entry ->
+                var focused by remember { mutableStateOf(false) }
+                val shape = RoundedCornerShape(14.dp)
+                Column(
+                    Modifier.width(224.dp).clip(shape).background(Panel)
+                        .border(if (focused) 2.dp else 1.dp, if (focused) Brass else Line, shape)
+                        .onFocusChanged { focused = it.isFocused }
+                        .clickable { vm.resumeContinueWatching(entry) }.focusable()
+                        .testTag("continue-${entry.progressId}"),
+                ) {
+                    Box(Modifier.fillMaxWidth().height(126.dp).background(PanelRaised)) {
+                        (entry.backdropUrl ?: entry.posterUrl)?.let { image ->
+                            AsyncImage(model = image, contentDescription = entry.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        }
+                        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color.White.copy(alpha = .35f)))
+                        Box(
+                            Modifier.align(Alignment.BottomStart).fillMaxWidth(
+                                (entry.positionMs.toFloat() / entry.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f),
+                            ).height(4.dp).background(Color(0xFFE50914)),
+                        )
+                    }
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp)) {
+                        Text(entry.title, color = Paper, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val episodeLabel = if (entry.seasonNumber != null && entry.episodeNumber != null) {
+                            "S${entry.seasonNumber} · E${entry.episodeNumber}${entry.episodeTitle?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()}"
+                        } else listOfNotNull(entry.year, entry.mediaType.uppercase()).joinToString(" · ")
+                        Text(episodeLabel, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+                        Text("RESUME · ${remainingTimeText(entry.durationMs - entry.positionMs)} LEFT", color = Color(0xFFE50914), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = .6.sp, modifier = Modifier.padding(top = 7.dp))
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -609,17 +662,22 @@ private fun DetailsOverlay(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("PLAYBACK SOURCES", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .7.sp)
-                        Text("${detail.streams.size} result${if (detail.streams.size == 1) "" else "s"} · ${detail.streams.count { it.playableUrl != null }} direct HTTP(S)", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+                        Text("${detail.streams.size} result${if (detail.streams.size == 1) "" else "s"} · ${detail.streams.count { it.playableUrl != null }} direct HTTPS", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
                     }
                     if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
                 }
-                Text("Sources depend on your enabled add-ons and the IDs they support. Provider labels and descriptions are unverified; only direct HTTP(S) URLs are offered to the player.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("Sources depend on enabled add-ons and supported IDs. Only direct HTTPS URLs reach Media3; Torrentio infoHash results need a local torrent streaming engine, which MiHubX does not currently include.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
                 val bestPlayableUrl = detail.streams.firstOrNull { it.playableUrl != null }?.playableUrl
                 detail.streams.forEach { choice ->
                     val available = choice.playableUrl != null
+                    val unavailableLabel = when {
+                        !choice.stream.infoHash.isNullOrBlank() -> "P2P"
+                        choice.stream.url?.startsWith("http://", ignoreCase = true) == true -> "HTTP"
+                        else -> "UNAVAILABLE"
+                    }
                     val bestPlayable = available && choice.playableUrl == bestPlayableUrl
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -630,12 +688,12 @@ private fun DetailsOverlay(
                                 Text(choice.label, color = Paper, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 if (bestPlayable) Text("BEST MATCH", color = Ink, fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 7.dp).clip(RoundedCornerShape(6.dp)).background(Brass).padding(horizontal = 7.dp, vertical = 3.dp))
                             }
-                            Text("${choice.providerName} · ${if (available) "Direct HTTPS candidate" else "Unsupported transport"}", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
+                            Text("${choice.providerName} · ${choice.transportDescription}", color = if (available) Muted else Color(0xFFFFB39D), fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
                             Text(choice.advisoryRank.tags.joinToString(" · ") + " · advertised only; unverified", color = Brass.copy(alpha = .9f), fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
                             val advertised = listOfNotNull(choice.stream.name, choice.stream.title, choice.stream.description).distinct().joinToString(" · ").take(220)
                             if (advertised.isNotBlank()) Text("Provider-advertised: $advertised", color = Muted.copy(alpha = .78f), fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
                         }
-                        ActionChip(if (!available) "UNSUPPORTED" else if (bestPlayable) "PLAY BEST" else "PLAY", enabled = available, onClick = { vm.play(choice) })
+                        ActionChip(if (!available) unavailableLabel else if (bestPlayable) "PLAY BEST" else "PLAY", enabled = available, onClick = { vm.play(choice) })
                     }
                 }
             }
@@ -818,7 +876,7 @@ private fun SettingsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, 
             Text(state.tmdbStatus, color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
         }
         Spacer(Modifier.height(12.dp))
-        SectionPanel("PLAYBACK SCOPE", "MiHubX currently sends direct HTTP(S) URLs to Media3. Torrent info hashes and magnet sources are listed as unsupported; codec support depends on the Android TV device.") { }
+        SectionPanel("PLAYBACK SCOPE", "Direct HTTPS sources are sent to Media3. Torrentio may return infoHash/P2P results; unlike Stremio, MiHubX does not yet embed the local torrent streaming server needed to turn those into a player URL. Codec compatibility still depends on your Android TV device.") { }
         Spacer(Modifier.height(12.dp))
         SectionPanel("PRIVACY & PROVIDERS", "Add-ons are independent third-party services. When queried, they receive the media identifiers in the request. MiHubX does not forward the TMDB token to add-ons.") { }
         Spacer(Modifier.height(20.dp))

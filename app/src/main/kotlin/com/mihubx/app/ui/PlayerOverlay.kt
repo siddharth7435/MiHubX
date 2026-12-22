@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -68,6 +70,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -107,6 +110,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 private val PlayerPanel = Color(0xF0181D26)
 private val PlayerGold = Color(0xFFC89B5D)
+private val PlayerRed = Color(0xFFE50914)
 
 @Composable
 fun PlayerOverlay(
@@ -117,6 +121,7 @@ fun PlayerOverlay(
     progressId: String,
     onClose: () -> Unit,
     onNextEpisode: () -> Unit,
+    onProgress: (progressId: String, positionMs: Long, durationMs: Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -147,14 +152,14 @@ fun PlayerOverlay(
     val savedSpeed = remember(playbackKey) { prefs.getFloat("speed_$playbackKey", 1f) }
     val targetBufferBytes = remember(context) {
         val heapClassMb = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.memoryClass ?: 256
-        (heapClassMb.toLong() * 1024L * 1024L * 15L / 100L).coerceIn(24L * 1024L * 1024L, 96L * 1024L * 1024L).toInt()
+        (heapClassMb.toLong() * 1024L * 1024L * 10L / 100L).coerceIn(16L * 1024L * 1024L, 48L * 1024L * 1024L).toInt()
     }
     val loadControl = remember(targetBufferBytes) {
         // Give low-memory TV boxes useful headroom without allowing the compressed queue to grow unchecked.
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(20_000, 90_000, 2_500, 8_000)
+            .setBufferDurationsMs(30_000, 360_000, 2_500, 15_000)
             .setTargetBufferBytes(targetBufferBytes)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
     }
     val mediaSourceFactory = remember(context) {
@@ -200,6 +205,7 @@ fun PlayerOverlay(
     var playbackState by remember(player) { mutableStateOf(player.playbackState) }
     var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
     var position by remember(player) { mutableStateOf(0L) }
+    var bufferedPosition by remember(player) { mutableStateOf(0L) }
     var duration by remember(player) { mutableStateOf(0L) }
     var seekable by remember(player) { mutableStateOf(player.isCurrentMediaItemSeekable) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -246,8 +252,12 @@ fun PlayerOverlay(
             override fun onPlaybackStateChanged(state: Int) {
                 playbackState = state
                 if (state == Player.STATE_READY && !resumeApplied) {
-                    if (player.duration > savedPosition + 10_000L) player.seekTo(savedPosition)
-                    else prefs.edit().remove("position_$playbackKey").apply()
+                    if (player.isCurrentMediaItemSeekable) {
+                        if (player.duration > savedPosition + 10_000L) player.seekTo(savedPosition)
+                        else if (player.duration > 0 && player.duration != C.TIME_UNSET) prefs.edit().remove("position_$playbackKey").apply()
+                    }
+                    // Keep the saved resume point if this particular source cannot seek; another
+                    // selected source for the same title may support Range requests.
                     resumeApplied = true
                 }
                 if (state == Player.STATE_ENDED) prefs.edit().remove("position_$playbackKey").apply()
@@ -261,7 +271,10 @@ fun PlayerOverlay(
         onDispose {
             val pos = player.currentPosition
             val total = player.duration
-            if (total > 0 && pos > 10_000L && pos < total - 10_000L) prefs.edit().putLong("position_$playbackKey", pos).apply()
+            if (total > 0 && pos > 10_000L && pos < total - 10_000L) {
+                prefs.edit().putLong("position_$playbackKey", pos).apply()
+                onProgress(progressId, pos, total)
+            }
             player.removeListener(listener)
             player.release()
         }
@@ -284,6 +297,7 @@ fun PlayerOverlay(
         var lastPersistedPosition = 0L
         while (isActive) {
             position = player.currentPosition.coerceAtLeast(0L)
+            bufferedPosition = player.bufferedPosition.coerceAtLeast(position)
             duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
             seekable = player.isCurrentMediaItemSeekable
             playbackState = player.playbackState
@@ -292,6 +306,7 @@ fun PlayerOverlay(
                 (position - lastPersistedPosition >= 5_000L || position < lastPersistedPosition)
             ) {
                 prefs.edit().putLong("position_$playbackKey", position).apply()
+                onProgress(progressId, position, duration)
                 lastPersistedPosition = position
             }
             delay(500)
@@ -340,21 +355,29 @@ fun PlayerOverlay(
     ) {
         val exoPlayer = player
         AndroidView(
-            factory = { ctx -> PlayerView(ctx).apply { useController = false; isFocusable = false; isFocusableInTouchMode = false; keepScreenOn = true; this.player = exoPlayer } },
+            factory = { ctx -> PlayerView(ctx).apply { useController = false; setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER); isFocusable = false; isFocusableInTouchMode = false; keepScreenOn = true; this.player = exoPlayer } },
             modifier = Modifier.fillMaxSize().clickable { controls = true },
             update = { it.player = exoPlayer; it.resizeMode = aspects[aspect].first },
         )
         if (controls) {
             Column(
-                Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent, Color.Transparent, Color(0xE6000000)))),
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xE6000000), Color(0x25000000), Color.Transparent, Color(0xC9000000)),
+                    ),
+                ).padding(horizontal = if (compact) 22.dp else 58.dp, vertical = if (compact) 18.dp else 30.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 12.dp else 28.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     PlayerIconControl(Icons.Filled.ArrowBack, "BACK", onClose, onFocused = { playerControlFocused = it })
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(20.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(title, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (savedPosition > 10_000L) Text("Resume ${timeText(savedPosition)}", color = PlayerGold, fontSize = 10.sp)
+                        Text("NOW PLAYING", color = PlayerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(title, color = Color.White, fontSize = if (compact) 17.sp else 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (savedPosition > 10_000L && position < 5_000L) {
+                            Text("Resume from ${timeText(savedPosition)}", color = Color.White.copy(alpha = .72f), fontSize = 11.sp)
+                        }
                     }
                     PlayerIconControl(
                         Icons.Filled.Info, "INFO",
@@ -362,42 +385,79 @@ fun PlayerOverlay(
                         onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(infoFocusRequester),
                     )
                 }
-                Row(Modifier.fillMaxWidth().padding(bottom = if (compact) 8.dp else 20.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    PlayerIconControl(Icons.Filled.Replay10, "−10 SEC", enabled = seekable, onClick = { seekMessage = if (seekBy(player, -10_000L)) null else "This source does not support seeking." }, onFocused = { playerControlFocused = it })
-                    Spacer(Modifier.width(14.dp))
-                    PlayerIconControl(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (isPlaying) "PAUSE" else "PLAY", prominent = true, onClick = { if (player.isPlaying) player.pause() else { error = null; player.play() } }, onFocused = { playerControlFocused = it })
-                    Spacer(Modifier.width(14.dp))
-                    PlayerIconControl(Icons.Filled.Forward30, "+30 SEC", enabled = seekable, onClick = { seekMessage = if (seekBy(player, 30_000L)) null else "This source does not support seeking." }, onFocused = { playerControlFocused = it })
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlayerIconControl(
+                        Icons.Filled.Replay10, "−10 SEC", enabled = seekable,
+                        onClick = { seekMessage = if (seekBy(player, -10_000L)) null else "This source does not support seeking." },
+                        onFocused = { playerControlFocused = it },
+                    )
+                    Spacer(Modifier.width(if (compact) 26.dp else 40.dp))
+                    PlayerIconControl(
+                        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        if (isPlaying) "PAUSE" else "PLAY", prominent = true,
+                        onClick = { if (player.isPlaying) player.pause() else { error = null; player.play() } },
+                        onFocused = { playerControlFocused = it },
+                    )
+                    Spacer(Modifier.width(if (compact) 26.dp else 40.dp))
+                    PlayerIconControl(
+                        Icons.Filled.Forward30, "+30 SEC", enabled = seekable,
+                        onClick = { seekMessage = if (seekBy(player, 30_000L)) null else "This source does not support seeking." },
+                        onFocused = { playerControlFocused = it },
+                    )
                 }
-                Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 10.dp else 28.dp, vertical = 10.dp)) {
+
+                Column(Modifier.fillMaxWidth()) {
                     error?.let { err ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(err, color = Color(0xFFFFB5A8), fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Row(
+                            Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xCC5B1518)).padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(err, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                             PlayerIconControl(Icons.Filled.Refresh, "RETRY", onClick = { error = null; player.prepare(); player.playWhenReady = true }, onFocused = { playerControlFocused = it })
                         }
                     }
-                    seekMessage?.let { Text(it, color = PlayerGold, fontSize = 10.sp, modifier = Modifier.padding(bottom = 4.dp)) }
+                    seekMessage?.let { Text(it, color = PlayerGold, fontSize = 11.sp, modifier = Modifier.padding(bottom = 5.dp)) }
                     Slider(
                         value = (if (scrubbing) scrubMs else position).toFloat().coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
                         onValueChange = { scrubMs = it.toLong(); scrubbing = true },
                         onValueChangeFinished = { if (seekable && duration > 0) player.seekTo(scrubMs.coerceIn(0L, duration)); scrubbing = false },
                         enabled = seekable && duration > 0,
                         valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
-                        modifier = Modifier.fillMaxWidth().height(40.dp).onFocusChanged { playerControlFocused = it.isFocused },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = PlayerRed,
+                            inactiveTrackColor = Color.White.copy(alpha = .32f),
+                            activeTickColor = PlayerRed,
+                            inactiveTickColor = Color.Transparent,
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(42.dp).onFocusChanged { playerControlFocused = it.isFocused },
                     )
-                    Row(Modifier.fillMaxWidth()) {
-                        Text(timeText(if (scrubbing) scrubMs else position), color = Color.White, fontSize = 10.sp)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(timeText(if (scrubbing) scrubMs else position), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        if (bufferedPosition > position + 2_000L) {
+                            Spacer(Modifier.width(12.dp))
+                            Text("BUFFERED TO ${timeText(bufferedPosition)}", color = Color.White.copy(alpha = .68f), fontSize = 10.sp, letterSpacing = .6.sp)
+                        }
                         Spacer(Modifier.weight(1f))
-                        Text(if (duration > 0) timeText(duration) + if (seekable) "" else " · NOT SEEKABLE" else "LIVE / UNKNOWN", color = Color.White.copy(alpha = .8f), fontSize = 10.sp)
+                        Text(if (duration > 0) timeText(duration) + if (seekable) "" else " · NOT SEEKABLE" else "LIVE / UNKNOWN", color = Color.White.copy(alpha = .78f), fontSize = 11.sp)
                     }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
                         PlayerIconControl(
                             Icons.Filled.GraphicEq, "AUDIO",
                             onClick = { panelReturnRequester = audioFocusRequester; panel = "audio" },
                             onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(audioFocusRequester),
                         )
                         PlayerIconControl(
-                            Icons.Filled.ClosedCaption, "SUBS",
+                            Icons.Filled.ClosedCaption, "SUBTITLES",
                             onClick = { panelReturnRequester = subtitleFocusRequester; panel = "text" },
                             onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(subtitleFocusRequester),
                         )
@@ -443,28 +503,30 @@ private fun PlayerIconControl(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.06f else 1f, animationSpec = tween(120), label = "player-control-focus")
-    val shape = RoundedCornerShape(if (prominent) 18.dp else 12.dp)
+    val shape = if (prominent) CircleShape else RoundedCornerShape(14.dp)
     Column(
-        modifier.width(if (prominent) 82.dp else 68.dp).graphicsLayer(scaleX = scale, scaleY = scale)
+        modifier.width(if (prominent) 96.dp else 80.dp).heightIn(min = if (prominent) 96.dp else 70.dp)
+            .graphicsLayer(scaleX = scale, scaleY = scale)
             .onFocusChanged { focused = it.isFocused; onFocused(it.isFocused) }
             .clip(shape)
-            .background(if (prominent) Color(0xDDFFFFFF) else Color(0x66181D26))
-            .border(1.dp, if (focused) PlayerGold else Color.White.copy(alpha = .24f), shape)
+            .background(if (prominent) Color.White else if (focused) Color(0xDD24272E) else Color(0x88303030))
+            .border(if (focused) 2.dp else 1.dp, if (focused) PlayerRed else Color.White.copy(alpha = .45f), shape)
             .clickable(enabled = enabled, onClick = onClick).focusable(enabled = enabled)
-            .padding(horizontal = 6.dp, vertical = if (prominent) 8.dp else 6.dp),
+            .padding(horizontal = 7.dp, vertical = if (prominent) 12.dp else 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = when { !enabled -> Color.White.copy(alpha = .35f); prominent -> Color(0xFF10131A); else -> Color.White },
-            modifier = Modifier.size(if (prominent) 31.dp else 21.dp),
+            tint = when { !enabled -> Color.White.copy(alpha = .35f); prominent -> Color(0xFF141414); else -> Color.White },
+            modifier = Modifier.size(if (prominent) 38.dp else 24.dp),
         )
         Text(
             text = label,
-            color = when { !enabled -> Color.White.copy(alpha = .35f); prominent -> Color(0xFF10131A); else -> Color.White.copy(alpha = .9f) },
-            fontSize = if (prominent) 9.sp else 8.sp,
+            color = when { !enabled -> Color.White.copy(alpha = .35f); prominent -> Color(0xFF141414); else -> Color.White },
+            fontSize = if (prominent) 10.sp else 9.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -480,7 +542,7 @@ private fun PlayerOptionsPanel(
     val options = if (type == C.TRACK_TYPE_UNKNOWN) emptyList() else trackOptions(tracks, type)
     Column(modifier.heightIn(max = 430.dp).focusGroup().background(PlayerPanel, RoundedCornerShape(18.dp)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(when (panel) { "audio" -> "AUDIO TRACKS"; "text" -> "SUBTITLE TRACKS"; "sync" -> "SUBTITLE SYNC"; else -> "PLAYBACK INFORMATION" }, color = PlayerGold, fontSize = 11.sp)
+            Text(when (panel) { "audio" -> "AUDIO & LANGUAGE"; "text" -> "SUBTITLES"; "sync" -> "SUBTITLE SYNC"; else -> "PLAYBACK DETAILS" }, color = PlayerRed, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Spacer(Modifier.weight(1f)); PlayerIconControl(
                 Icons.Filled.Close, "CLOSE", onClick = onClose,
                 modifier = Modifier.focusRequester(panelFocusRequester),
@@ -542,8 +604,8 @@ private fun TrackOptionRow(label: String, selected: Boolean, enabled: Boolean = 
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(8.dp)
     Row(Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
-        .background(if (selected) Color(0x3324A17A) else if (focused) Color(0x4424A17A) else Color.Transparent, shape)
-        .border(if (focused) 2.dp else 1.dp, if (focused) PlayerGold else Color.Transparent, shape)
+        .background(if (selected) PlayerRed.copy(alpha = .28f) else if (focused) Color.White.copy(alpha = .12f) else Color.Transparent, shape)
+        .border(if (focused) 2.dp else 1.dp, if (focused) PlayerRed else Color.Transparent, shape)
         .clickable(enabled = enabled, onClick = onClick).focusable(enabled = enabled)
         .padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = if (enabled) Color.White else Color.White.copy(alpha = .45f), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
