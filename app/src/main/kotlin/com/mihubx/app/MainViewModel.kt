@@ -556,15 +556,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 failures > 0 && unique.isEmpty() -> "$failures of ${compatible.size} compatible provider request(s) failed; the others returned no streams. Check provider status/configuration."
                 unique.isEmpty() -> "${compatible.size} compatible provider(s) responded with no stream results for this title/episode."
                 playable == 0 && unique.any { !it.stream.infoHash.isNullOrBlank() } -> "${unique.size} result(s) include a torrent hash, but it is malformed and cannot be started."
-                playable == 0 && unique.any { it.stream.url?.startsWith("http://", ignoreCase = true) == true } -> "${unique.size} result(s) contain HTTP links. MiHubX blocks cleartext remote media; use a provider's HTTPS or torrent result."
-                playable == 0 -> "${unique.size} stream result(s) were returned, but none is a supported direct HTTPS URL or valid torrent hash."
+                playable == 0 && unique.any { it.stream.url?.startsWith("http://", ignoreCase = true) == true } -> "${unique.size} HTTP stream(s) were advertised but could not be parsed as media URLs."
+                playable == 0 -> "${unique.size} stream result(s) were returned, but none is a supported HTTP(S) URL or valid torrent hash."
                 else -> null
             }
             _state.update { state -> state.copy(details = state.details?.copy(streams = unique, loading = false, error = diagnostic)) }
             if (autoPlay) {
                 val nextChoice = unique.firstOrNull(StreamChoice::isPlayable)
                 if (nextChoice != null) play(nextChoice)
-                else _state.update { it.copy(toast = "No playable HTTPS or torrent stream was returned for the next episode.") }
+                else _state.update { it.copy(toast = "No playable HTTP(S) or torrent stream was returned for the next episode.") }
             }
         }
     }
@@ -616,7 +616,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _state.value
         val best = state.details?.streams?.firstOrNull { it.isPlayable && it.sourceIdentity() !in failedPlaybackSources }
         if (best == null) {
-            _state.update { it.copy(toast = "No untried HTTPS or torrent source is ready. Choose a source or refresh the list.") }
+            _state.update { it.copy(toast = "No untried HTTP(S) or torrent source is ready. Choose a source or refresh the list.") }
             return
         }
         play(best)
@@ -637,7 +637,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (!choice.torrentPlayable) {
-            _state.update { it.copy(toast = "This result is neither a valid torrent hash nor a supported direct HTTPS source.") }
+            _state.update { it.copy(toast = "This result is neither a valid torrent hash nor a supported direct HTTP(S) source.") }
             return
         }
         _state.update {

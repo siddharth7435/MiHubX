@@ -275,7 +275,7 @@ fun PlayerOverlay(
                             group.getTrackFormat(index).language?.lowercase()?.takeIf { it.isNotBlank() && it != "und" }
                         }
                     }
-                    val preferredLanguage = (preferredAudio ?: "hi").lowercase()
+                    val preferredLanguage = (preferredAudio ?: "hi").lowercase().substringBefore('-')
                     val languageMismatch = audioLanguages.isNotEmpty() && audioLanguages.none { it.startsWith(preferredLanguage) }
                     val actualHeight = currentTracks.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
                         (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it).height }
@@ -652,7 +652,7 @@ private fun PlayerOptionsPanel(
                 val alternatives = streamChoices.filter { it.isPlayable }
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Choose a source manually. Torrent sources use P2P and may buffer if peers are unavailable.", color = Color.White.copy(alpha = .76f), fontSize = 10.sp, lineHeight = 14.sp)
-                    if (alternatives.isEmpty()) Text("No compatible HTTPS or torrent alternatives are available for this title or episode.", color = Color.White, fontSize = 11.sp)
+                    if (alternatives.isEmpty()) Text("No compatible HTTP(S) or torrent alternatives are available for this title or episode.", color = Color.White, fontSize = 11.sp)
                     alternatives.forEach { choice ->
                         val selected = choice.playableUrl != null && choice.playableUrl == activeUrl
                         TrackOptionRow("${if (selected) "✓ " else ""}${choice.label} · ${if (choice.torrentPlayable) "P2P" else choice.advisoryRank.tags.firstOrNull() ?: "source"}", selected) {

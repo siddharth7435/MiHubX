@@ -108,7 +108,7 @@ val providerPresets = listOf(
     ),
     ProviderPreset(
         "Torrentio", "https://torrentio.strem.fun/manifest.json", "https://torrentio.strem.fun/configure",
-        "Stream search for IMDb/Kitsu IDs. Direct HTTPS results play; valid infoHash results use MiHubX's on-device BitTorrent engine and P2P connections.",
+        "Stream search for IMDb/Kitsu IDs. Direct HTTP(S) results play (HTTPS is safer); valid infoHash results use MiHubX's on-device BitTorrent engine and P2P connections.",
     ),
     ProviderPreset(
         "PlavioHD", "https://hd.plavio.site/manifest.json", "https://hd.plavio.site/configure",
@@ -148,7 +148,7 @@ val providerPresets = listOf(
     ),
     ProviderPreset(
         "Showbox", "https://showbox.codiv.dpdns.org/manifest.json", null,
-        "Manifest advertises direct HTTP streams for IMDb IDs, not torrents. MiHubX currently blocks cleartext HTTP, so these links may not play.",
+        "Manifest advertises direct HTTP streams for IMDb IDs, not torrents. MiHubX can play them, but HTTP is unencrypted and should only be used with a trusted provider.",
     ),
     ProviderPreset(
         "NoTorrent", "https://addon.notorrent2.workers.dev/manifest.json", null,

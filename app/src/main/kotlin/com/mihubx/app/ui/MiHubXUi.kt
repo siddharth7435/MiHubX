@@ -712,11 +712,11 @@ private fun DetailsOverlay(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("PLAYBACK SOURCES", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .7.sp)
-                        Text("${detail.streams.size} result${if (detail.streams.size == 1) "" else "s"} · ${detail.streams.count { it.isPlayable }} playable · ${detail.streams.count { it.playableUrl != null }} HTTPS", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+                        Text("${detail.streams.size} result${if (detail.streams.size == 1) "" else "s"} · ${detail.streams.count { it.isPlayable }} playable · ${detail.streams.count { it.playableUrl != null }} direct URLs", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
                     }
                     if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
                 }
-                Text("Direct HTTPS sources go to Media3. Valid infoHash sources use MiHubX's on-device BitTorrent engine and a loopback HTTP stream. Torrent playback is P2P: peers can see your network IP, availability depends on the swarm, and data usage may be substantial.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("Direct HTTP(S) media URLs go to Media3; HTTP is unencrypted and should only be used with add-ons you trust. Valid infoHash sources use MiHubX's on-device BitTorrent engine and a loopback HTTP stream. Torrent playback is P2P: peers can see your network IP, availability depends on the swarm, and data usage may be substantial.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
@@ -944,7 +944,7 @@ private fun SettingsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, 
             Text(state.tmdbStatus, color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
         }
         Spacer(Modifier.height(12.dp))
-        SectionPanel("PLAYBACK SCOPE", "Direct HTTPS sources are sent to Media3. Valid infoHash results can use MiHubX's bundled on-device libtorrent engine and local range-stream bridge; this is genuine peer-to-peer traffic, not a debrid relay. Peers can see your connection IP, availability depends on the swarm, and mobile/TV networks may restrict peer traffic. The optional Webtor manifest uses Webtor's servers and requires paid-plan configuration. Codec support still depends on your Android device.") { }
+        SectionPanel("PLAYBACK SCOPE", "Direct HTTP(S) media URLs are sent to Media3; HTTPS is preferred because HTTP is unencrypted. Valid infoHash results can use MiHubX's bundled on-device libtorrent engine and local range-stream bridge; this is genuine peer-to-peer traffic, not a debrid relay. Peers can see your connection IP, availability depends on the swarm, and mobile/TV networks may restrict peer traffic. The optional Webtor manifest uses Webtor's servers and requires paid-plan configuration. Codec support still depends on your Android device.") { }
         Spacer(Modifier.height(12.dp))
         SectionPanel("PRIVACY & PROVIDERS", "Add-ons are independent third-party services. When searched, they receive your search term; stream and metadata requests send the selected content ID. MiHubX does not forward the TMDB token to add-ons. Review each provider before enabling it.") { }
         Spacer(Modifier.height(20.dp))
