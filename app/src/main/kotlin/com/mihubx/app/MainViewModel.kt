@@ -712,10 +712,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (state.playerUrl != null) {
             _state.update { it.copy(playerUrl = null, playerStream = null, playerAudioStream = null, playerAudioUrl = null, playerSubtitles = emptyList()) }
         }
-        val candidates = state.details?.streams.orEmpty().filter {
-            it.isPlayable && it.sourceKey !in state.failedSourceKeys
-        }.distinctBy { it.sourceIdentity() }
-            .sortedWith(compareByDescending<StreamChoice> { it.advisoryRank }.thenByDescending { it.playableUrl != null })
+        val previouslyFailedKeys = state.failedSourceKeys
+        val candidates = state.details?.streams.orEmpty().filter(StreamChoice::isPlayable)
+            .distinctBy { it.sourceIdentity() }
+            .sortedWith(
+                compareBy<StreamChoice> { it.sourceKey in previouslyFailedKeys }
+                    .thenByDescending { it.advisoryRank }
+                    .thenByDescending { it.playableUrl != null },
+            )
         if (candidates.isEmpty()) {
             playBestResumePositionMs = null
             _state.update { it.copy(toast = "No playable source is available. Refresh sources or inspect filtered results.") }
@@ -775,14 +779,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         (nonSeekable.isNotEmpty() && !canCacheInputs)
                     ) null else PlayBestPlan(video, audio)
                 } }.distinctBy { "${it.video.sourceIdentity()}|${it.audio?.sourceIdentity()}" }.sortedWith(
-                    compareBy<PlayBestPlan> { listOfNotNull(it.video, it.audio).count { source -> source.playableUrl == null && source.torrentPlayable } }
+                    compareBy<PlayBestPlan> { listOfNotNull(it.video, it.audio).count { source -> source.sourceKey in previouslyFailedKeys } }
+                        .thenBy { listOfNotNull(it.video, it.audio).count { source -> source.playableUrl == null && source.torrentPlayable } }
                         .thenByDescending { it.video.advisoryRank.resolution }
                         .thenByDescending { it.audio?.advisoryRank?.audio ?: 0 }
                         .thenByDescending { it.video.advisoryRank.provider }
                         .thenByDescending { it.video.advisoryRank.language },
                 )
                 val rankedSingles = candidates.sortedWith(
-                    compareByDescending<StreamChoice> { it.advisoryRank }
+                    compareBy<StreamChoice> { it.sourceKey in previouslyFailedKeys }
+                        .thenByDescending { it.advisoryRank }
                         .thenByDescending { seekability[it.sourceIdentity()] == true }
                         .thenByDescending { it.playableUrl != null },
                 )
