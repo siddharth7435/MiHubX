@@ -122,7 +122,7 @@ fun PlayerStreamSelector(
                 Text("No ${selectedLanguage.ifBlank { "language" }} source is available at ${selectedQuality.ifBlank { "this quality" }}. Choose another option.", color = Color(0xFFE8B6A9), fontSize = 11.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("PLAY BEST checks candidates and chooses one source or a compatible pair. You can change quality or audio here; playback won’t switch after it starts.", color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                Text("PLAY BEST scans every loaded playable source for seek support, then verifies up to 8 ranked starts for real tracks. Change quality or audio here; playback won’t switch after it starts.", color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
                 SelectorPill("COMBINE", selected = false, onClick = ::combineSelected)
                 SelectorPill("PLAY BEST", selected = false, onClick = onPlayBest)
             }

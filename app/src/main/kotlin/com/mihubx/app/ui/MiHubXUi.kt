@@ -745,7 +745,7 @@ private fun DetailsOverlay(
                     if (sourceCheckInProgress) Text("CHECKING $sourceCheckCompleted/$sourceCheckTotal", color = Brass, fontSize = 10.sp, letterSpacing = 1.sp)
                     else if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
                 }
-                Text("PLAY BEST checks seek support and audio/video tracks, then picks one source or a compatible pair. Quality and language can be changed in the player. Streams may still depend on provider availability and network conditions.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("PLAY BEST scans every loaded playable source for seek support, then verifies up to 8 ranked starts for real tracks. Change quality and language in the player. Torrent availability is checked only when starting a torrent; provider and network conditions still apply.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                 if (detail.streams.isNotEmpty()) {
