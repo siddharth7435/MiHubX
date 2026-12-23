@@ -78,7 +78,7 @@ fun StreamBrowser(
             )
         }
         Text(
-            "${matching.size} source${if (matching.size == 1) "" else "s"} shown · failed checks are hidden by default",
+            "${matching.size} source${if (matching.size == 1) "" else "s"} shown · earlier playback failures are hidden by default",
             color = BrowserMuted,
             fontSize = 10.sp,
         )

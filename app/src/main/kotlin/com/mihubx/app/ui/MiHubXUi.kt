@@ -162,7 +162,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
             )
             state.details != null -> DetailsOverlay(
                 state.details!!, state.episodeRows, state.episodeLoading, state.episodeError, state.library, state.failedSourceKeys,
-                state.sourceCheckInProgress, state.sourceCheckCompleted, state.sourceCheckTotal, viewModel, Modifier.fillMaxSize(),
+                viewModel, Modifier.fillMaxSize(),
             )
             phoneLayout -> Column(Modifier.fillMaxSize()) {
                 Row(
@@ -626,9 +626,6 @@ private fun DetailsOverlay(
     episodeError: String?,
     library: List<MediaRef>,
     failedSourceKeys: Set<String>,
-    sourceCheckInProgress: Boolean,
-    sourceCheckCompleted: Int,
-    sourceCheckTotal: Int,
     vm: MainViewModel,
     modifier: Modifier,
 ) {
@@ -740,12 +737,11 @@ private fun DetailsOverlay(
                         Text("SMART PLAYBACK", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .7.sp)
                         val readyCount = detail.streams.count { it.isPlayable && it.sourceKey !in failedSourceKeys }
                         val hiddenCount = detail.streams.count { it.sourceKey in failedSourceKeys }
-                        Text("${readyCount} checked candidates${if (hiddenCount > 0) " · $hiddenCount filtered" else ""}", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+                        Text("${readyCount} playable sources${if (hiddenCount > 0) " · $hiddenCount failed earlier" else ""}", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
                     }
-                    if (sourceCheckInProgress) Text("CHECKING $sourceCheckCompleted/$sourceCheckTotal", color = Brass, fontSize = 10.sp, letterSpacing = 1.sp)
-                    else if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+                    if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
                 }
-                Text("PLAY BEST scans every loaded playable source for seek support, then verifies up to 8 ranked starts for real tracks. Change quality and language in the player. Torrent availability is checked only when starting a torrent; provider and network conditions still apply.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("PLAY BEST ranks every loaded playable result immediately, then verifies up to 8 top starts for real tracks. Non-seekable sources can still play from the beginning. Change quality and language in the player; torrent availability depends on peers and network conditions.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                 if (detail.streams.isNotEmpty()) {
@@ -829,7 +825,7 @@ private fun DetailsMetadata(item: MediaRef, detail: com.mihubx.app.data.DetailSt
         val bestReady = readySources.isNotEmpty()
         val torrentOnly = readySources.any { it.torrentPlayable } && readySources.none { it.playableUrl != null }
         ActionChip(
-            when { bestReady -> "▶  PLAY BEST SOURCE"; detail.loading -> "SEARCHING / CHECKING SOURCES…"; torrentOnly -> "P2P SOURCE · SEE OPTIONS BELOW"; else -> "NO RESPONSIVE SOURCE" },
+            when { bestReady -> "▶  PLAY BEST SOURCE"; detail.loading -> "SEARCHING SOURCES…"; torrentOnly -> "P2P SOURCE · SEE OPTIONS BELOW"; else -> "NO PLAYABLE SOURCE" },
             selected = bestReady,
             enabled = bestReady,
             onClick = vm::playBestStream,

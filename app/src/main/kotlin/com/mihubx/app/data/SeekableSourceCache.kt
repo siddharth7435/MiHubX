@@ -29,12 +29,6 @@ internal object SeekableSourceCache {
 
     fun cancel() { activeCall?.cancel() }
 
-    fun canMakeSeekable(choice: StreamChoice): Boolean {
-        val url = choice.playableUrl ?: return false
-        val path = runCatching { URI(url).path.orEmpty() }.getOrDefault("").lowercase()
-        return !path.endsWith(".m3u8") && !path.endsWith(".mpd")
-    }
-
     fun cachedFile(context: Context, choice: StreamChoice): File? {
         val url = choice.playableUrl ?: return null
         val directory = cacheDirectory(context)
