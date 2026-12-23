@@ -36,11 +36,11 @@ jobs:
           set -o pipefail
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Run protocol tests, lint and build debug APK
+      - name: Run protocol tests, lint and Android test compilation
         shell: bash
         run: |
           set +e
-          ./gradlew --no-daemon :core:protocol:test :app:lintDebug :app:compileDebugAndroidTestKotlin :app:assembleDebug > gradle-output.log 2>&1
+          ./gradlew --no-daemon :core:protocol:test :app:lintDebug :app:compileDebugAndroidTestKotlin > gradle-output.log 2>&1
           result=$?
           if [ "$result" -ne 0 ]; then
             sed -n '/^\* What went wrong:/,/^\* Try:/p' gradle-output.log | head -n 28 | while IFS= read -r line; do
@@ -73,6 +73,11 @@ jobs:
           fi
           cat gradle-output.log
 
+      - name: Assemble debug APK
+        id: assemble-apk
+        if: always()
+        run: ./gradlew --no-daemon :app:assembleDebug
+
       - name: Preserve Gradle diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
@@ -82,6 +87,7 @@ jobs:
           retention-days: 3
 
       - name: Upload debug APK
+        if: always() && steps.assemble-apk.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: mihubx-debug-apk
@@ -90,9 +96,9 @@ jobs:
           retention-days: 14
 
       - name: Publish APK download
-        if: github.ref == 'refs/heads/arena/1c8cf8dd-mihubx'
+        if: always() && steps.assemble-apk.outcome == 'success' && github.ref == 'refs/heads/arena/1c8cf8dd-mihubx'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="mihubx-debug-${GITHUB_SHA:0:7}"
-          gh release create "$tag" app/build/outputs/apk/debug/app-debug.apk --prerelease --title "MiHubX Beta Debug APK (${GITHUB_SHA:0:7})" --notes "Beta/debug build for sideload testing on Android phones and TVs from commit ${GITHUB_SHA}. Protocol tests, lint and APK build passed. Physical TV/player compatibility has not been verified. This is not a production-signed release."
+          gh release create "$tag" app/build/outputs/apk/debug/app-debug.apk --prerelease --title "MiHubX Beta Debug APK (${GITHUB_SHA:0:7})" --notes "Debug APK assembled from commit ${GITHUB_SHA}. Review the GitHub Actions run for protocol tests, lint and Android test compilation status. Physical TV/player compatibility has not been verified. This is not a production-signed release."
