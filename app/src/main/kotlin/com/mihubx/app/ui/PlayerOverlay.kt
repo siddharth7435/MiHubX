@@ -37,7 +37,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Brightness6
@@ -226,7 +225,7 @@ fun PlayerOverlay(
             .setBufferDurationsMs(
                 if (isTorrentStream) 90_000 else 30_000,
                 if (isTorrentStream) 180_000 else 360_000,
-                5_000,
+                if (isTorrentStream) 2_000 else 1_000,
                 if (isTorrentStream) 20_000 else 15_000,
             )
             .setTargetBufferBytes(targetBufferBytes)
@@ -270,7 +269,6 @@ fun PlayerOverlay(
     var playbackState by remember(player) { mutableStateOf(player.playbackState) }
     var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
     var position by remember(player) { mutableStateOf(0L) }
-    var bufferedPosition by remember(player) { mutableStateOf(0L) }
     var duration by remember(player) { mutableStateOf(0L) }
     var seekable by remember(player) { mutableStateOf(player.isCurrentMediaItemSeekable) }
     var error by remember(url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey) { mutableStateOf<String?>(null) }
@@ -423,21 +421,10 @@ fun PlayerOverlay(
         player.prepare()
         player.playWhenReady = true
     }
-    val startupNoticeDelayMs = if (isTorrentStream) 45_000L else 18_000L
-    LaunchedEffect(player, url, audioUrl, currentStream, audioStream, startupNoticeDelayMs) {
-        delay(startupNoticeDelayMs)
-        if (player.playbackState != Player.STATE_READY && player.playbackState != Player.STATE_ENDED && !sourceFailureReported) {
-            // Slow metadata, CDN, and torrent-piece startup is not proof that a source failed.
-            // Never pause or advance to another source on a timer; let playback continue and
-            // leave retry/source selection under the user's control.
-            error = "Still waiting for this source to become ready. Startup can take longer on slow networks; this timer will not switch sources. You can keep waiting or choose another source manually."
-        }
-    }
     LaunchedEffect(player, playbackKey) {
         var lastPersistedPosition = 0L
         while (isActive) {
             position = player.currentPosition.coerceAtLeast(0L)
-            bufferedPosition = player.bufferedPosition.coerceAtLeast(position)
             duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
             seekable = player.isCurrentMediaItemSeekable
             playbackState = player.playbackState
@@ -580,21 +567,6 @@ fun PlayerOverlay(
                 }
             }
         }
-        if (playbackState == Player.STATE_BUFFERING) {
-            Row(
-                Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp))
-                    .background(Color(0x88000000)).padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    color = PlayerRed,
-                    strokeWidth = 2.dp,
-                )
-                Spacer(Modifier.width(10.dp))
-                Text("BUFFERING · ${timeText((bufferedPosition - position).coerceAtLeast(0L))} AHEAD", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
         if (controls) {
             Column(
                 Modifier.fillMaxSize().background(
@@ -676,10 +648,6 @@ fun PlayerOverlay(
                     )
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(timeText(if (scrubbing) scrubMs else position), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        if (bufferedPosition > position + 2_000L) {
-                            Spacer(Modifier.width(12.dp))
-                            Text("BUFFERED TO ${timeText(bufferedPosition)}", color = Color.White.copy(alpha = .68f), fontSize = 10.sp, letterSpacing = .6.sp)
-                        }
                         Spacer(Modifier.weight(1f))
                         Text(if (duration > 0) timeText(duration) + if (seekable) "" else " · NOT SEEKABLE" else "LIVE / UNKNOWN", color = Color.White.copy(alpha = .78f), fontSize = 11.sp)
                     }
