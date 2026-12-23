@@ -342,6 +342,7 @@ fun PlayerOverlay(
             }
             override fun onPlaybackStateChanged(state: Int) {
                 playbackState = state
+                if (state == Player.STATE_READY) error = null
                 if (state == Player.STATE_READY && !sourceChecked) {
                     sourceChecked = true
                     val currentTracks = player.currentTracks.groups
@@ -422,14 +423,14 @@ fun PlayerOverlay(
         player.prepare()
         player.playWhenReady = true
     }
-    val sourceReadyTimeoutMs = if (isTorrentStream) 45_000L else 18_000L
-    LaunchedEffect(player, url, audioUrl, currentStream, audioStream, sourceReadyTimeoutMs) {
-        delay(sourceReadyTimeoutMs)
+    val startupNoticeDelayMs = if (isTorrentStream) 45_000L else 18_000L
+    LaunchedEffect(player, url, audioUrl, currentStream, audioStream, startupNoticeDelayMs) {
+        delay(startupNoticeDelayMs)
         if (player.playbackState != Player.STATE_READY && player.playbackState != Player.STATE_ENDED && !sourceFailureReported) {
-            sourceFailureReported = true
-            error = "This source did not become ready within ${sourceReadyTimeoutMs / 1_000L} seconds. Try the next checked option."
-            player.pause()
-            currentStream?.let { onSourceFailed(it, audioStream) }
+            // Slow metadata, CDN, and torrent-piece startup is not proof that a source failed.
+            // Never pause or advance to another source on a timer; let playback continue and
+            // leave retry/source selection under the user's control.
+            error = "Still waiting for this source to become ready. Startup can take longer on slow networks; this timer will not switch sources. You can keep waiting or choose another source manually."
         }
     }
     LaunchedEffect(player, playbackKey) {
