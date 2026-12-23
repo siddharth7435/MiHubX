@@ -34,7 +34,7 @@ internal object TorrentPlayback {
     private const val TAG = "MiHubXTorrent"
     private const val START_TIMEOUT_MS = 60_000L
     private const val PIECE_TIMEOUT_MS = 45_000L
-    private const val READ_AHEAD_BYTES = 16L * 1024 * 1024
+    private const val READ_AHEAD_BYTES = 48L * 1024 * 1024
     private val lock = Any()
     private val requests = Executors.newCachedThreadPool { task ->
         Thread(task, "mihubx-torrent-http").apply { isDaemon = true }
@@ -57,10 +57,17 @@ internal object TorrentPlayback {
         val token: String,
     )
 
+    data class PeerProgress(val connectedPeers: Int, val elapsedMs: Long, val timeoutMs: Long)
+
     fun initialize(context: Context) { app = context.applicationContext }
 
     /** Adds the magnet, waits for torrent metadata, chooses its video file and returns a local URL. */
-    fun prepare(infoHash: String, sources: List<String>, fileIndexHint: Int?): String = synchronized(lock) {
+    fun prepare(
+        infoHash: String,
+        sources: List<String>,
+        fileIndexHint: Int?,
+        onPeerProgress: (PeerProgress) -> Unit = {},
+    ): String = synchronized(lock) {
         stopRequested = false
         val hash = normalizeInfoHash(infoHash) ?: error("This torrent result has an invalid infoHash.")
         val ctx = app ?: error("Torrent engine is not initialized.")
@@ -75,7 +82,7 @@ internal object TorrentPlayback {
         val parsed = AddTorrentParams.parseMagnetUri(magnet)
         val wantedHash = parsed.infoHashes.best
         session.download(magnet, File(ctx.cacheDir, "torrent-stream"), TorrentFlags.SEQUENTIAL_DOWNLOAD)
-        val handle = awaitMetadata(session, wantedHash, START_TIMEOUT_MS) ?: run {
+        val handle = awaitMetadata(session, wantedHash, START_TIMEOUT_MS, onPeerProgress) ?: run {
             val peers = runCatching { session.find(wantedHash)?.takeIf { it.isValid }?.status()?.numPeers() ?: 0 }.getOrDefault(0)
             error(if (peers > 0) "Connected to $peers peer(s), but none supplied torrent metadata. Try another source." else "No torrent peers connected within one minute. The swarm may be offline or this network may block P2P.")
         }
@@ -139,11 +146,28 @@ internal object TorrentPlayback {
         }
     }
 
-    private fun awaitMetadata(session: SessionManager, hash: Sha1Hash, timeoutMs: Long): TorrentHandle? {
-        val deadline = System.currentTimeMillis() + timeoutMs
+    private fun awaitMetadata(
+        session: SessionManager,
+        hash: Sha1Hash,
+        timeoutMs: Long,
+        onProgress: (PeerProgress) -> Unit,
+    ): TorrentHandle? {
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + timeoutMs
+        var lastReportAt = 0L
         while (!stopRequested && alive && System.currentTimeMillis() < deadline) {
+            val now = System.currentTimeMillis()
             val handle = runCatching { session.find(hash) }.getOrNull()
-            if (handle != null && handle.isValid && handle.status().hasMetadata()) return handle
+            if (handle != null && handle.isValid && handle.status().hasMetadata()) {
+                val peers = runCatching { handle.status().numPeers() }.getOrDefault(0)
+                onProgress(PeerProgress(peers, now - startedAt, timeoutMs))
+                return handle
+            }
+            if (now - lastReportAt >= 1_000L) {
+                val peers = runCatching { handle?.takeIf { it.isValid }?.status()?.numPeers() ?: 0 }.getOrDefault(0)
+                onProgress(PeerProgress(peers, now - startedAt, timeoutMs))
+                lastReportAt = now
+            }
             Thread.sleep(250)
         }
         return null

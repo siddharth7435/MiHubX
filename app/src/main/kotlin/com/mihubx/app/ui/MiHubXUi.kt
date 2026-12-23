@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -191,7 +192,16 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (state.playbackStarting) CircularProgressIndicator(color = Brass, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
-                Text(message, color = Paper, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f).widthIn(max = 720.dp))
+                Column(Modifier.weight(1f).widthIn(max = 720.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(message, color = Paper, fontSize = 12.sp, lineHeight = 17.sp)
+                    state.playbackProgress?.let { progress ->
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Brass,
+                        )
+                    }
+                }
                 ActionChip(if (state.playbackStarting) "CANCEL" else "DISMISS", onClick = { viewModel.dismissPlaybackStatus(cancel = state.playbackStarting) })
             }
         }

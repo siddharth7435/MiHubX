@@ -85,6 +85,7 @@ data class AppUiState(
     val playerTitle: String = "",
     val playbackStatus: String? = null,
     val playbackStarting: Boolean = false,
+    val playbackProgress: Float? = null,
     val playerProgressId: String = "",
     val playerResumePositionMs: Long? = null,
     val playerSubtitles: List<AddonSubtitle> = emptyList(),
@@ -631,7 +632,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val requestId = ++playbackRequestId
         val directUrl = choice.playableUrl
         if (directUrl != null) {
-            _state.update { it.copy(playbackStatus = null, playbackStarting = false) }
+            _state.update { it.copy(playbackStatus = null, playbackStarting = false, playbackProgress = null) }
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { TorrentPlayback.stop() }
                 withContext(Dispatchers.Main) {
@@ -647,14 +648,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 playbackStarting = true,
-                playbackStatus = "Connecting to BitTorrent peers and fetching metadata… Waiting up to one minute for peers and torrent metadata. Your IP is visible to peers.",
+                playbackStatus = "Searching for peers · 0 connected · attempt 0 / 60 sec. Progress shows the timeout window, not download completion. Your IP is visible to peers.",
+                playbackProgress = 0f,
                 toast = null,
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
             val result = runCatching {
                 val fileIndex = runCatching { choice.stream.behaviorHints?.get("fileIdx")?.asInt?.takeIf { it >= 0 } }.getOrNull()
-                TorrentPlayback.prepare(checkNotNull(choice.torrentInfoHash), choice.torrentTrackers, fileIndex)
+                TorrentPlayback.prepare(checkNotNull(choice.torrentInfoHash), choice.torrentTrackers, fileIndex) { progress ->
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        if (requestId != playbackRequestId || !_state.value.playbackStarting) return@launch
+                        val seconds = (progress.elapsedMs / 1_000L).coerceAtMost(progress.timeoutMs / 1_000L)
+                        val timeoutSeconds = (progress.timeoutMs / 1_000L).coerceAtLeast(1L)
+                        val peerText = if (progress.connectedPeers == 1) "1 peer connected" else "${progress.connectedPeers} peers connected"
+                        val phase = if (progress.connectedPeers > 0) "Fetching torrent metadata" else "Searching for peers"
+                        _state.update {
+                            it.copy(
+                                playbackStatus = "$phase · $peerText · attempt ${seconds}s / ${timeoutSeconds}s. Progress is the connection timeout window; your IP is visible to peers.",
+                                playbackProgress = (progress.elapsedMs.toFloat() / progress.timeoutMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f),
+                            )
+                        }
+                    }
+                }
             }
             if (result.isFailure) runCatching { TorrentPlayback.stop() }
             withContext(Dispatchers.Main) {
@@ -672,41 +688,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
                     } else null
                     if (directFallback != null) {
-                        _state.update { it.copy(playbackStarting = false, playbackStatus = null, toast = "Torrent unavailable ($reason). Trying a direct stream instead.") }
+                        _state.update { it.copy(playbackStarting = false, playbackStatus = null, playbackProgress = null, toast = "Torrent unavailable ($reason). Trying a direct stream instead.") }
                         play(directFallback, resumePositionMs)
                     } else {
-                        _state.update { it.copy(playbackStarting = false, playbackStatus = "Torrent could not start: $reason") }
+                        _state.update { it.copy(playbackStarting = false, playbackStatus = "Torrent could not start: $reason", playbackProgress = null) }
                     }
                 }
             }
         }
     }
 
-    fun onStreamReady(choice: StreamChoice, seekable: Boolean, hasVideoTrack: Boolean, actualHeight: Int, languageMismatch: Boolean, positionMs: Long) {
+    fun onStreamReady(
+        choice: StreamChoice,
+        seekable: Boolean,
+        hasVideoTrack: Boolean,
+        actualHeight: Int,
+        actualAudioRank: Int,
+        actualLanguageRank: Int,
+        languageMismatch: Boolean,
+        positionMs: Long,
+    ) {
         if (_state.value.playerStream?.sourceIdentity() != choice.sourceIdentity() || choice.playableUrl == null) return
-        val torrents = _state.value.details?.streams.orEmpty()
-            .filter { it.torrentPlayable && it.sourceIdentity() !in failedPlaybackSources }
+        val alternatives = _state.value.details?.streams.orEmpty()
+            .filter { it.isPlayable && it.sourceIdentity() != choice.sourceIdentity() && it.sourceIdentity() !in failedPlaybackSources }
+        val ranked = compareBy<StreamChoice> { it.advisoryRank }
+        val direct = alternatives.filter { it.playableUrl != null }
+        val torrents = alternatives.filter { it.torrentPlayable }
         val fallback = when {
-            !hasVideoTrack -> torrents.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
-            !seekable -> torrents.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
-            languageMismatch -> torrents.filter { it.advisoryRank.language > choice.advisoryRank.language }
-                .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
-            actualHeight in 1..576 -> torrents.filter { advertisedHeight(it.advisoryRank.resolution) > actualHeight }
-                .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
-            else -> null
+            !hasVideoTrack -> direct.maxWithOrNull(ranked) ?: torrents.maxWithOrNull(ranked)
+            !seekable -> direct.maxWithOrNull(ranked) ?: torrents.maxWithOrNull(ranked)
+            else -> alternatives.filter { it.advisoryRank.audio > actualAudioRank }.maxWithOrNull(ranked)
+                ?: alternatives.takeIf { languageMismatch }?.filter {
+                    it.advisoryRank.audio >= actualAudioRank && it.advisoryRank.language > actualLanguageRank
+                }?.maxWithOrNull(ranked)
+                ?: alternatives.filter {
+                    actualHeight > 0 &&
+                        it.advisoryRank.audio >= actualAudioRank &&
+                        it.advisoryRank.language >= actualLanguageRank &&
+                        advertisedHeight(it.advisoryRank.resolution) > actualHeight
+                }.maxWithOrNull(ranked)
         }
         if (fallback != null) {
             failedPlaybackSources += choice.sourceIdentity()
             val reason = when {
                 !hasVideoTrack -> "This source has no selected video track."
-                !seekable -> "This direct source cannot seek."
-                languageMismatch -> "The direct source lacks your preferred audio language."
-                else -> "The direct source is lower resolution than an available torrent."
+                !seekable -> "This source is not seekable."
+                fallback.advisoryRank.audio > actualAudioRank -> "A better audio format is advertised."
+                languageMismatch && fallback.advisoryRank.language > actualLanguageRank -> "The selected audio is not your preferred language."
+                else -> "A higher-resolution stream is advertised."
             }
-            _state.update { it.copy(toast = "$reason Trying the best matching torrent source…") }
+            _state.update { it.copy(toast = "$reason Trying the best matching source…") }
             play(fallback, positionMs)
         } else if (!hasVideoTrack) {
             _state.update { it.copy(toast = "This source reports no video track. Select another source or check the stream format.") }
+        } else if (!seekable) {
+            _state.update { it.copy(toast = "This source is not seekable; no seekable alternative was available.") }
         }
     }
 
@@ -717,12 +753,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         failedPlaybackSources += choice.sourceIdentity()
         val remaining = _state.value.details?.streams.orEmpty()
             .filter { it.isPlayable && it.sourceIdentity() !in failedPlaybackSources }
-        val next = if (!choice.torrentPlayable) {
-            remaining.filter { it.torrentPlayable }.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
-                ?: remaining.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank }.thenBy { it.playableUrl != null })
-        } else {
-            remaining.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank }.thenBy { it.playableUrl != null })
-        }
+        val next = remaining.filter { it.playableUrl != null }
+            .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
+            ?: remaining.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank }.thenBy { it.playableUrl != null })
         if (next != null) {
             _state.update {
                 it.copy(
@@ -743,7 +776,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             playbackRequestId++
             viewModelScope.launch(Dispatchers.IO) { TorrentPlayback.stop() }
         }
-        _state.update { it.copy(playbackStatus = null, playbackStarting = false) }
+        _state.update { it.copy(playbackStatus = null, playbackStarting = false, playbackProgress = null) }
     }
 
     private fun StreamChoice.sourceIdentity(): String = "$providerKey:${torrentInfoHash ?: playableUrl ?: stream.url.orEmpty()}"
@@ -757,7 +790,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val displayTitle = listOfNotNull(detail?.item?.title, episode).joinToString(" — ").ifBlank { choice.label }
         _state.update {
-            it.copy(playerUrl = url, playerStream = choice, playerTitle = displayTitle, playerProgressId = progressId, playerResumePositionMs = resumePositionMs, playerSubtitles = choice.stream.subtitles, playbackStatus = null, playbackStarting = false, toast = null)
+            it.copy(playerUrl = url, playerStream = choice, playerTitle = displayTitle, playerProgressId = progressId, playerResumePositionMs = resumePositionMs, playerSubtitles = choice.stream.subtitles, playbackStatus = null, playbackStarting = false, playbackProgress = null, toast = null)
         }
         viewModelScope.launch {
             val providers = graph.database.addons().enabled()
