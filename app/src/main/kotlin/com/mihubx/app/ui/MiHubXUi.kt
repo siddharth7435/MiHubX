@@ -156,7 +156,8 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 modifier = Modifier.fillMaxSize(),
             )
             state.details != null -> DetailsOverlay(
-                state.details!!, state.episodeRows, state.episodeLoading, state.episodeError, state.library, state.failedSourceKeys, viewModel, Modifier.fillMaxSize(),
+                state.details!!, state.episodeRows, state.episodeLoading, state.episodeError, state.library, state.failedSourceKeys,
+                state.sourceCheckInProgress, state.sourceCheckCompleted, state.sourceCheckTotal, viewModel, Modifier.fillMaxSize(),
             )
             phoneLayout -> Column(Modifier.fillMaxSize()) {
                 Row(
@@ -620,6 +621,9 @@ private fun DetailsOverlay(
     episodeError: String?,
     library: List<MediaRef>,
     failedSourceKeys: Set<String>,
+    sourceCheckInProgress: Boolean,
+    sourceCheckCompleted: Int,
+    sourceCheckTotal: Int,
     vm: MainViewModel,
     modifier: Modifier,
 ) {
@@ -648,7 +652,7 @@ private fun DetailsOverlay(
                         item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                     }
                     Spacer(Modifier.height(14.dp))
-                    DetailsMetadata(item, detail, library, vm, Modifier.fillMaxWidth())
+                    DetailsMetadata(item, detail, library, failedSourceKeys, vm, Modifier.fillMaxWidth())
                 }
             } else {
                 Row(verticalAlignment = Alignment.Top) {
@@ -656,7 +660,7 @@ private fun DetailsOverlay(
                         item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                     }
                     Spacer(Modifier.width(26.dp))
-                    DetailsMetadata(item, detail, library, vm, Modifier.weight(1f).padding(top = 8.dp))
+                    DetailsMetadata(item, detail, library, failedSourceKeys, vm, Modifier.weight(1f).padding(top = 8.dp))
                 }
             }
             Spacer(Modifier.height(25.dp))
@@ -728,11 +732,14 @@ private fun DetailsOverlay(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("PLAYBACK SOURCES", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .7.sp)
-                        Text("${detail.streams.size} result${if (detail.streams.size == 1) "" else "s"} · ${detail.streams.count { it.isPlayable }} playable · ${detail.streams.count { it.playableUrl != null }} direct URLs", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+                        val readyCount = detail.streams.count { it.isPlayable && it.sourceKey !in failedSourceKeys }
+                        val hiddenCount = detail.streams.count { it.sourceKey in failedSourceKeys }
+                        Text("${detail.streams.size} results · $readyCount ready · $hiddenCount hidden after checks/failures", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
                     }
-                    if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+                    if (sourceCheckInProgress) Text("CHECKING HTTP $sourceCheckCompleted/$sourceCheckTotal", color = Brass, fontSize = 10.sp, letterSpacing = 1.sp)
+                    else if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
                 }
-                Text("Direct HTTP(S) media URLs go to Media3; HTTP is unencrypted and should only be used with add-ons you trust. Valid infoHash sources use MiHubX's on-device BitTorrent engine and a loopback HTTP stream. Torrent playback is P2P: peers can see your network IP, availability depends on the swarm, and data usage may be substantial.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("Direct HTTP(S) sources receive a brief reachability check before they appear; HTTP is unencrypted, so only use add-ons you trust. Torrent sources are swarm-dependent and are checked when played. P2P peers can see your network IP, and data use may be substantial.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                 StreamBrowser(
@@ -796,7 +803,7 @@ private fun EpisodeCard(
 }
 
 @Composable
-private fun DetailsMetadata(item: MediaRef, detail: com.mihubx.app.data.DetailState, library: List<MediaRef>, vm: MainViewModel, modifier: Modifier) {
+private fun DetailsMetadata(item: MediaRef, detail: com.mihubx.app.data.DetailState, library: List<MediaRef>, failedSourceKeys: Set<String>, vm: MainViewModel, modifier: Modifier) {
     val compact = LocalConfiguration.current.screenWidthDp < 600
     Column(modifier) {
         Text(item.title, color = Paper, fontSize = if (compact) 27.sp else 33.sp, lineHeight = if (compact) 32.sp else 38.sp, fontWeight = FontWeight.Light, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -808,10 +815,11 @@ private fun DetailsMetadata(item: MediaRef, detail: com.mihubx.app.data.DetailSt
             Text(detail.details.genres.joinToString("  ·  ") { it.name }, color = Muted, fontSize = 12.sp)
         }
         Spacer(Modifier.height(13.dp))
-        val bestReady = detail.streams.any { it.isPlayable }
-        val torrentOnly = detail.streams.any { it.torrentPlayable } && !detail.streams.any { it.playableUrl != null }
+        val readySources = detail.streams.filter { it.isPlayable && it.sourceKey !in failedSourceKeys }
+        val bestReady = readySources.isNotEmpty()
+        val torrentOnly = readySources.any { it.torrentPlayable } && readySources.none { it.playableUrl != null }
         ActionChip(
-            when { bestReady -> "▶  PLAY BEST SOURCE"; detail.loading -> "SEARCHING FOR SOURCES…"; torrentOnly -> "P2P SOURCE · SEE OPTIONS BELOW"; else -> "NO DIRECT SOURCE AVAILABLE" },
+            when { bestReady -> "▶  PLAY BEST SOURCE"; detail.loading -> "SEARCHING / CHECKING SOURCES…"; torrentOnly -> "P2P SOURCE · SEE OPTIONS BELOW"; else -> "NO RESPONSIVE SOURCE" },
             selected = bestReady,
             enabled = bestReady,
             onClick = vm::playBestStream,

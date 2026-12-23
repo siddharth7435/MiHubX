@@ -135,8 +135,8 @@ fun PlayerOverlay(
     streamChoices: List<StreamChoice>,
     currentStream: StreamChoice?,
     failedSourceKeys: Set<String>,
-    onSourceReady: (StreamChoice, seekable: Boolean, hasVideoTrack: Boolean, actualHeight: Int, actualAudioRank: Int, actualLanguageRank: Int, languageMismatch: Boolean, positionMs: Long) -> Unit,
-    onSourceFailed: (StreamChoice, positionMs: Long) -> Unit,
+    onSourceReady: (StreamChoice, seekable: Boolean, hasVideoTrack: Boolean) -> Unit,
+    onSourceFailed: (StreamChoice) -> Unit,
     onMakeSeekable: (StreamChoice) -> Unit,
     onClose: () -> Unit,
     onNextEpisode: () -> Unit,
@@ -308,34 +308,10 @@ fun PlayerOverlay(
                 playbackState = state
                 if (state == Player.STATE_READY && !sourceChecked) {
                     sourceChecked = true
-                    val currentTracks = player.currentTracks.groups
-                    val audioLanguages = currentTracks.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { group ->
-                        (0 until group.length).filter { index -> group.isTrackSelected(index) }.mapNotNull { index ->
-                            group.getTrackFormat(index).language?.lowercase()?.takeIf { it.isNotBlank() && it != "und" }
-                        }
+                    val hasVideoTrack = player.currentTracks.groups.any { group ->
+                        group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any(group::isTrackSelected)
                     }
-                    val preferredLanguage = normalizeAudioLanguageTag(preferredAudioLanguages.firstOrNull() ?: "hi")
-                    val languageMismatch = audioLanguages.isNotEmpty() && audioLanguages.none {
-                        normalizeAudioLanguageTag(it) == preferredLanguage
-                    }
-                    val selectedVideoFormats = currentTracks.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
-                        (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it) }
-                    }
-                    val hasVideoTrack = selectedVideoFormats.isNotEmpty()
-                    val actualHeight = selectedVideoFormats.maxOfOrNull { it.height } ?: 0
-                    val selectedAudioFormats = currentTracks.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { group ->
-                        (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it) }
-                    }
-                    val actualAudioRank = selectedAudioFormats.maxOfOrNull(::audioFormatRank) ?: 0
-                    val actualLanguageRank = when {
-                        audioLanguages.any { normalizeAudioLanguageTag(it) == "hi" } -> 3
-                        audioLanguages.any { normalizeAudioLanguageTag(it) == "en" } -> 2
-                        audioLanguages.isNotEmpty() -> 1
-                        else -> 0
-                    }
-                    currentStream?.let {
-                        onSourceReady(it, player.isCurrentMediaItemSeekable, hasVideoTrack, actualHeight, actualAudioRank, actualLanguageRank, languageMismatch, player.currentPosition.coerceAtLeast(0L))
-                    }
+                    currentStream?.let { onSourceReady(it, player.isCurrentMediaItemSeekable, hasVideoTrack) }
                 }
                 if (state == Player.STATE_READY && !resumeApplied) {
                     if (player.isCurrentMediaItemSeekable) {
@@ -355,7 +331,7 @@ fun PlayerOverlay(
                 error = playerErrorMessage(exception)
                 if (!sourceFailureReported) {
                     sourceFailureReported = true
-                    currentStream?.let { onSourceFailed(it, player.currentPosition.coerceAtLeast(0L)) }
+                    currentStream?.let(onSourceFailed)
                 }
             }
         }
@@ -776,15 +752,15 @@ private fun PlayerOptionsPanel(
                     }
                 }
             }
-            "streams" -> StreamBrowser(
+            "streams" -> PlayerStreamSelector(
                 streams = streamChoices,
                 currentSourceKey = currentSourceKey,
-                failedSourceKeys = failedSourceKeys,
+                unavailableSourceKeys = failedSourceKeys,
                 onSelect = { choice ->
                     onSelectStream(choice, player.currentPosition.coerceAtLeast(0L))
                     onClose()
                 },
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
             )
             "sync" -> {
                 Text("Positive values delay subtitles; negative values show them earlier. Applies to embedded and external text tracks.", color = Color.White.copy(alpha = .8f), fontSize = 11.sp, lineHeight = 16.sp)
