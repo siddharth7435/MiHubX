@@ -128,7 +128,7 @@ fun PlayerOverlay(
     resumePositionMs: Long?,
     streamChoices: List<StreamChoice>,
     currentStream: StreamChoice?,
-    onSourceReady: (StreamChoice, seekable: Boolean, hasVideoTrack: Boolean, actualHeight: Int, languageMismatch: Boolean, positionMs: Long) -> Unit,
+    onSourceReady: (StreamChoice, seekable: Boolean, hasVideoTrack: Boolean, actualHeight: Int, actualAudioRank: Int, actualLanguageRank: Int, languageMismatch: Boolean, positionMs: Long) -> Unit,
     onSourceFailed: (StreamChoice, positionMs: Long) -> Unit,
     onClose: () -> Unit,
     onNextEpisode: () -> Unit,
@@ -166,12 +166,19 @@ fun PlayerOverlay(
     val savedSpeed = remember(playbackKey) { prefs.getFloat("speed_$playbackKey", 1f) }
     val targetBufferBytes = remember(context) {
         val heapClassMb = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.memoryClass ?: 256
-        (heapClassMb.toLong() * 1024L * 1024L * 10L / 100L).coerceIn(16L * 1024L * 1024L, 48L * 1024L * 1024L).toInt()
+        (heapClassMb.toLong() * 1024L * 1024L * 20L / 100L).coerceIn(24L * 1024L * 1024L, 96L * 1024L * 1024L).toInt()
     }
-    val loadControl = remember(targetBufferBytes) {
-        // Give low-memory TV boxes useful headroom without allowing the compressed queue to grow unchecked.
+    val isTorrentStream = currentStream?.torrentPlayable == true
+    val loadControl = remember(targetBufferBytes, isTorrentStream) {
+        // Torrent swarms are bursty: build about 90 seconds of runway before rebuffering,
+        // with a 3-minute ceiling and a heap-aware byte cap to avoid runaway TV memory use.
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 360_000, 2_500, 15_000)
+            .setBufferDurationsMs(
+                if (isTorrentStream) 90_000 else 30_000,
+                if (isTorrentStream) 180_000 else 360_000,
+                5_000,
+                if (isTorrentStream) 20_000 else 15_000,
+            )
             .setTargetBufferBytes(targetBufferBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
@@ -281,8 +288,26 @@ fun PlayerOverlay(
                     }
                     val hasVideoTrack = selectedVideoFormats.isNotEmpty()
                     val actualHeight = selectedVideoFormats.maxOfOrNull { it.height } ?: 0
+                    val selectedAudioFormats = currentTracks.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { group ->
+                        (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it) }
+                    }
+                    val actualAudioRank = selectedAudioFormats.maxOfOrNull { format ->
+                        when {
+                            format.sampleMimeType == "audio/eac3-joc" || format.codecs?.contains("joc", ignoreCase = true) == true -> 5
+                            format.channelCount >= 8 -> 4
+                            format.channelCount >= 6 -> 3
+                            format.channelCount >= 2 -> 2
+                            else -> 0
+                        }
+                    } ?: 0
+                    val actualLanguageRank = when {
+                        audioLanguages.any { it.startsWith("hi") } -> 3
+                        audioLanguages.any { it.startsWith("en") } -> 2
+                        audioLanguages.isNotEmpty() -> 1
+                        else -> 0
+                    }
                     currentStream?.let {
-                        onSourceReady(it, player.isCurrentMediaItemSeekable, hasVideoTrack, actualHeight, languageMismatch, player.currentPosition.coerceAtLeast(0L))
+                        onSourceReady(it, player.isCurrentMediaItemSeekable, hasVideoTrack, actualHeight, actualAudioRank, actualLanguageRank, languageMismatch, player.currentPosition.coerceAtLeast(0L))
                     }
                 }
                 if (state == Player.STATE_READY && !resumeApplied) {
@@ -443,7 +468,7 @@ fun PlayerOverlay(
                     strokeWidth = 2.dp,
                 )
                 Spacer(Modifier.width(10.dp))
-                Text("BUFFERING · ${timeText(position)}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("BUFFERING · ${timeText((bufferedPosition - position).coerceAtLeast(0L))} AHEAD", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         if (controls) {

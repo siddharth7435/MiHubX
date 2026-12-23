@@ -12,8 +12,10 @@ data class StreamAdvisoryRank(
     val provider: Int,
     val tags: List<String>,
 ) : Comparable<StreamAdvisoryRank> {
+    // Preferred stream order: immersive audio first, then Hindi/English, then resolution.
+    // Availability/seekability is checked against the actual opened source in the player.
     override fun compareTo(other: StreamAdvisoryRank): Int =
-        compareValuesBy(this, other, StreamAdvisoryRank::resolution, StreamAdvisoryRank::audio, StreamAdvisoryRank::language, StreamAdvisoryRank::provider)
+        compareValuesBy(this, other, StreamAdvisoryRank::audio, StreamAdvisoryRank::language, StreamAdvisoryRank::resolution, StreamAdvisoryRank::provider)
 }
 
 object StreamAdvisoryRanker {
@@ -48,7 +50,6 @@ object StreamAdvisoryRanker {
             else -> 0
         }
         val tags = buildList {
-            add(when (resolution) { 6 -> "Advertised 4K/2160p"; 5 -> "Advertised 1440p/2K"; 4 -> "Advertised 1080p"; 3 -> "Advertised 720p"; 2 -> "Advertised SD"; else -> "Resolution not specified" })
             add(when (audio) { 5 -> "Advertised Atmos"; 4 -> "Advertised 7.1"; 3 -> "Advertised 5.1"; 2 -> "Advertised stereo"; else -> "Audio format not specified" })
             when {
                 language == 3 -> add("Hindi listed")
@@ -56,6 +57,7 @@ object StreamAdvisoryRanker {
                 language == 1 && Regex("\\boriginal\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> add("Original audio listed")
                 language == 1 -> add("Other or multiple languages listed")
             }
+            add(when (resolution) { 6 -> "Advertised 4K/2160p"; 5 -> "Advertised 1440p/2K"; 4 -> "Advertised 1080p"; 3 -> "Advertised 720p"; 2 -> "Advertised SD"; else -> "Resolution not specified" })
         }
         return StreamAdvisoryRank(resolution, audio, language, provider, tags)
     }
