@@ -1,0 +1,283 @@
+package com.mihubx.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mihubx.app.data.StreamChoice
+
+private val BrowserPanel = Color(0xFF151B24)
+private val BrowserRaised = Color(0xFF202835)
+private val BrowserLine = Color(0xFF303B4A)
+private val BrowserPaper = Color(0xFFF2EEE7)
+private val BrowserMuted = Color(0xFF9AA5B3)
+private val BrowserGold = Color(0xFFC89B5D)
+
+/** Filter-first, human-readable source picker shared by the details screen and player. */
+@Composable
+fun StreamBrowser(
+    streams: List<StreamChoice>,
+    currentSourceKey: String?,
+    failedSourceKeys: Set<String>,
+    onSelect: (StreamChoice) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val listKey = remember(streams) { streams.map(StreamChoice::sourceKey).joinToString("|") }
+    var qualityFilter by remember(listKey) { mutableStateOf("All qualities") }
+    var languageFilter by remember(listKey) { mutableStateOf("All languages") }
+    var showFailed by remember(listKey) { mutableStateOf(false) }
+
+    val playable = streams.filter(StreamChoice::isPlayable)
+    val qualities = playable.map(::sourceQuality).distinct().sortedBy(::qualityOrder)
+    val languages = playable.map(::sourceLanguage).distinct().sortedBy(::languageOrder)
+    val matching = playable.filter { choice ->
+        (qualityFilter == "All qualities" || sourceQuality(choice) == qualityFilter) &&
+            (languageFilter == "All languages" || sourceLanguage(choice) == languageFilter) &&
+            (showFailed || choice.sourceKey !in failedSourceKeys)
+    }
+
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Text(
+            "PICK A QUALITY, THEN AN AUDIO LANGUAGE. PLAY BEST USES THE TOP AVAILABLE MATCH.",
+            color = BrowserMuted,
+            fontSize = 10.sp,
+            lineHeight = 14.sp,
+            letterSpacing = .5.sp,
+        )
+        FilterLine("QUALITY", listOf("All qualities") + qualities, qualityFilter) { qualityFilter = it }
+        FilterLine("AUDIO", listOf("All languages") + languages, languageFilter) { languageFilter = it }
+        if (failedSourceKeys.isNotEmpty()) {
+            FilterChip(
+                label = if (showFailed) "Hide failed (${failedSourceKeys.size})" else "Show failed (${failedSourceKeys.size})",
+                selected = showFailed,
+                onClick = { showFailed = !showFailed },
+            )
+        }
+        Text(
+            "${matching.size} source${if (matching.size == 1) "" else "s"} shown · untried sources are not probed in the background",
+            color = BrowserMuted,
+            fontSize = 10.sp,
+        )
+        if (matching.isEmpty()) {
+            Text("No sources match these filters. Choose All or refresh the source list.", color = BrowserMuted, fontSize = 12.sp)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                matching.forEach { choice ->
+                    StreamSourceCard(
+                        choice = choice,
+                        selected = choice.sourceKey == currentSourceKey,
+                        failed = choice.sourceKey in failedSourceKeys,
+                        onClick = { onSelect(choice) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterLine(
+    label: String,
+    choices: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = BrowserMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.width(54.dp))
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            choices.forEach { choice ->
+                FilterChip(choice, selected == choice) { onSelect(choice) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    var focused by remember(label) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(20.dp)
+    Text(
+        label,
+        color = if (selected || focused) BrowserPaper else BrowserMuted,
+        fontSize = 10.sp,
+        fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
+        maxLines = 1,
+        modifier = Modifier.onFocusChanged { focused = it.isFocused }
+            .background(if (selected) BrowserGold.copy(alpha = .28f) else if (focused) BrowserRaised else Color.Transparent, shape)
+            .border(if (focused) 1.dp else .5.dp, if (focused) BrowserGold else BrowserLine, shape)
+            .clickable(onClick = onClick).focusable()
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+    )
+}
+
+@Composable
+private fun StreamSourceCard(choice: StreamChoice, selected: Boolean, failed: Boolean, onClick: () -> Unit) {
+    var focused by remember(choice.sourceKey) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier.fillMaxWidth()
+            .onFocusChanged { focused = it.isFocused }
+            .background(if (selected) BrowserGold.copy(alpha = .13f) else BrowserPanel, shape)
+            .border(if (focused || selected) 1.5.dp else 1.dp, if (focused || selected) BrowserGold else BrowserLine, shape)
+            .clickable(onClick = onClick).focusable()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${sourceQuality(choice)} · ${sourceLanguage(choice)}",
+                color = BrowserPaper,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) Badge("PLAYING", BrowserGold)
+            else if (failed) Badge("FAILED", Color(0xFFE68A78))
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Badge(sourceAudio(choice), BrowserRaised)
+            sourceHdr(choice)?.let { Badge(it, BrowserRaised) }
+            sourceCodec(choice)?.let { Badge(it, BrowserRaised) }
+            Badge(if (choice.torrentPlayable) "P2P TORRENT" else "DIRECT STREAM", BrowserRaised)
+            if (choice.advisoryRank.resolution == 0 || choice.advisoryRank.language == 0 || choice.advisoryRank.audio == 0) {
+                Badge("DETAILS NOT PROVIDED", BrowserRaised)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(choice.providerName, color = BrowserMuted, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (failed) Text("Tap to retry", color = Color(0xFFE6B4A8), fontSize = 9.sp)
+            else if (selected) Text("Active source", color = BrowserGold, fontSize = 9.sp)
+            else Text("Tap to play", color = BrowserMuted, fontSize = 9.sp)
+        }
+    }
+}
+
+@Composable
+private fun Badge(text: String, background: Color) {
+    Text(
+        text,
+        color = BrowserPaper.copy(alpha = .92f),
+        fontSize = 8.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = .3.sp,
+        maxLines = 1,
+        modifier = Modifier.background(background, RoundedCornerShape(5.dp)).padding(horizontal = 7.dp, vertical = 4.dp),
+    )
+}
+
+private fun sourceQuality(choice: StreamChoice): String = when (choice.advisoryRank.resolution) {
+    6 -> "4K UHD"
+    5 -> "1440p QHD"
+    4 -> "1080p Full HD"
+    3 -> "720p HD"
+    2 -> "SD"
+    else -> "Quality unlisted"
+}
+
+private fun sourceLanguage(choice: StreamChoice): String {
+    val text = sourceMetadata(choice)
+    val namedLanguages = listOf(
+        "Hindi", "English", "Tamil", "Telugu", "Kannada", "Malayalam", "Bengali", "Marathi",
+        "Punjabi", "Gujarati", "Urdu", "Japanese", "Korean", "Chinese", "Mandarin", "Cantonese",
+        "Spanish", "French", "German", "Italian", "Portuguese", "Russian", "Arabic", "Turkish",
+        "Thai", "Indonesian", "Vietnamese", "Persian", "Polish", "Dutch", "Swedish", "Norwegian",
+    )
+    val found = namedLanguages.filter { language -> Regex("\\b${Regex.escape(language.lowercase())}\\b").containsMatchIn(text) }
+    if (found.size == 1) return found.single()
+    if (found.size > 1) return found.take(3).joinToString(" + ")
+    return when (choice.advisoryRank.language) {
+        3 -> "Hindi"
+        2 -> "English"
+        1 -> "Other / multi-audio"
+        else -> "Language unlisted"
+    }
+}
+
+private fun sourceAudio(choice: StreamChoice): String {
+    val text = sourceMetadata(choice)
+    return when {
+        Regex("\\batmos\\b|\\bdolby\\s+atmos\\b").containsMatchIn(text) -> "Dolby Atmos"
+        Regex("\\btruehd\\b").containsMatchIn(text) -> "Dolby TrueHD"
+        Regex("\\bdts[ .-]?x\\b").containsMatchIn(text) -> "DTS:X"
+        Regex("\\bddp?\\b|dolby digital plus").containsMatchIn(text) -> "Dolby Digital Plus"
+        Regex("\\b7[.]1\\b").containsMatchIn(text) -> "7.1 surround"
+        Regex("\\b5[.]1\\b").containsMatchIn(text) -> "5.1 surround"
+        choice.advisoryRank.audio == 5 -> "Dolby Atmos"
+        choice.advisoryRank.audio == 4 -> "7.1 surround"
+        choice.advisoryRank.audio == 3 -> "5.1 surround"
+        choice.advisoryRank.audio == 2 -> "Stereo"
+        else -> "Audio unlisted"
+    }
+}
+
+private fun sourceMetadata(choice: StreamChoice): String = listOfNotNull(
+    choice.stream.name,
+    choice.stream.title,
+    choice.stream.description,
+    runCatching { choice.stream.behaviorHints?.get("filename")?.asString }.getOrNull(),
+).joinToString(" ").lowercase()
+
+private fun sourceHdr(choice: StreamChoice): String? {
+    val text = sourceMetadata(choice)
+    return when {
+        Regex("\\bdolby vision\\b|\\bdv\\b").containsMatchIn(text) -> "Dolby Vision"
+        Regex("\\bhdr10\\s*\\+|\\bhdr10plus\\b").containsMatchIn(text) -> "HDR10+"
+        Regex("\\bhdr10\\b").containsMatchIn(text) -> "HDR10"
+        Regex("\\bhlg\\b").containsMatchIn(text) -> "HLG"
+        Regex("\\bhdr\\b").containsMatchIn(text) -> "HDR"
+        else -> null
+    }
+}
+
+private fun sourceCodec(choice: StreamChoice): String? {
+    val text = sourceMetadata(choice)
+    return when {
+        Regex("\\bav1\\b").containsMatchIn(text) -> "AV1"
+        Regex("\\bhevc\\b|\\bx265\\b|h[.]?265").containsMatchIn(text) -> "HEVC / H.265"
+        Regex("\\bx264\\b|h[.]?264").containsMatchIn(text) -> "AVC / H.264"
+        else -> null
+    }
+}
+
+private fun qualityOrder(label: String): Int = when (label) {
+    "4K UHD" -> 0
+    "1440p QHD" -> 1
+    "1080p Full HD" -> 2
+    "720p HD" -> 3
+    "SD" -> 4
+    else -> 5
+}
+
+private fun languageOrder(label: String): Int = when (label) {
+    "Hindi" -> 0
+    "English" -> 1
+    "Other / multi-audio" -> 2
+    else -> 3
+}

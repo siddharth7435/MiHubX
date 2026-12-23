@@ -58,6 +58,8 @@ data class StreamChoice(
     }
     val torrentPlayable: Boolean get() = torrentInfoHash != null
     val isPlayable: Boolean get() = playableUrl != null || torrentPlayable
+    /** Stable in-memory source identifier; never persist the raw URL. */
+    val sourceKey: String get() = "$providerKey:${torrentInfoHash ?: playableUrl ?: stream.url.orEmpty()}"
     val transportDescription: String get() = when {
         playableUrl?.startsWith("https://", true) == true -> "Direct HTTPS · Media3 candidate"
         playableUrl?.startsWith("http://", true) == true -> "Direct HTTP · unencrypted connection"

@@ -20,6 +20,10 @@ data class ContinueWatchingEntry(
     val positionMs: Long,
     val durationMs: Long,
     val updatedAt: Long = System.currentTimeMillis(),
+    /** Safe source hints only: no raw URL or provider response is persisted. */
+    val lastSourceProviderKey: String? = null,
+    val lastSourceFingerprint: String? = null,
+    val lastSourceQualityKey: String? = null,
 ) {
     fun toMediaRef() = MediaRef(
         key = "${mediaType}:${tmdbId ?: imdbId ?: progressId}",

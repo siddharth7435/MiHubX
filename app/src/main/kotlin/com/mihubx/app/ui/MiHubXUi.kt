@@ -136,14 +136,19 @@ fun MiHubXUi(viewModel: MainViewModel) {
             state.playerUrl != null -> PlayerOverlay(
                 url = state.playerUrl!!,
                 title = state.playerTitle,
+                posterUrl = state.details?.item?.posterUrl,
+                overview = state.details?.item?.overview,
+                year = state.details?.item?.year,
                 subtitles = state.playerSubtitles,
                 isSeries = state.details?.item?.mediaType == "tv",
                 progressId = state.playerProgressId,
                 resumePositionMs = state.playerResumePositionMs,
                 streamChoices = state.details?.streams.orEmpty(),
                 currentStream = state.playerStream,
+                failedSourceKeys = state.failedSourceKeys,
                 onSourceReady = viewModel::onStreamReady,
                 onSourceFailed = viewModel::onStreamFailed,
+                onMakeSeekable = viewModel::makeSourceSeekable,
                 onClose = viewModel::closePlayer,
                 onNextEpisode = viewModel::playNextEpisode,
                 onSelectStream = { choice, resumeMs -> viewModel.play(choice, resumeMs) },
@@ -151,7 +156,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 modifier = Modifier.fillMaxSize(),
             )
             state.details != null -> DetailsOverlay(
-                state.details!!, state.episodeRows, state.episodeLoading, state.episodeError, state.library, viewModel, Modifier.fillMaxSize(),
+                state.details!!, state.episodeRows, state.episodeLoading, state.episodeError, state.library, state.failedSourceKeys, viewModel, Modifier.fillMaxSize(),
             )
             phoneLayout -> Column(Modifier.fillMaxSize()) {
                 Row(
@@ -614,6 +619,7 @@ private fun DetailsOverlay(
     episodeLoading: Boolean,
     episodeError: String?,
     library: List<MediaRef>,
+    failedSourceKeys: Set<String>,
     vm: MainViewModel,
     modifier: Modifier,
 ) {
@@ -729,34 +735,13 @@ private fun DetailsOverlay(
                 Text("Direct HTTP(S) media URLs go to Media3; HTTP is unencrypted and should only be used with add-ons you trust. Valid infoHash sources use MiHubX's on-device BitTorrent engine and a loopback HTTP stream. Torrent playback is P2P: peers can see your network IP, availability depends on the swarm, and data usage may be substantial.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
-                val bestChoice = detail.streams.firstOrNull { it.isPlayable }
-                detail.streams.forEach { choice ->
-                    val available = choice.isPlayable
-                    val unavailableLabel = when {
-                        !choice.stream.infoHash.isNullOrBlank() -> "P2P"
-                        choice.stream.url?.startsWith("http://", ignoreCase = true) == true -> "HTTP"
-                        else -> "UNAVAILABLE"
-                    }
-                    val bestPlayable = available && choice == bestChoice
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(choice.label, color = Paper, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                if (bestPlayable) Text("BEST MATCH", color = Ink, fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 7.dp).clip(RoundedCornerShape(6.dp)).background(Brass).padding(horizontal = 7.dp, vertical = 3.dp))
-                            }
-                            Text("${choice.providerName} · ${choice.transportDescription}", color = if (available) Muted else Color(0xFFFFB39D), fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
-                            Text(choice.advisoryRank.tags.joinToString(" · ") + " · advertised only; unverified", color = Brass.copy(alpha = .9f), fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
-                            val advertised = listOfNotNull(choice.stream.name, choice.stream.title, choice.stream.description).distinct().joinToString(" · ").take(220)
-                            if (advertised.isNotBlank()) Text("Provider-advertised: $advertised", color = Muted.copy(alpha = .78f), fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
-                        }
-                        ActionChip(if (!available) unavailableLabel else if (bestPlayable) "PLAY BEST" else "PLAY", enabled = available, onClick = { vm.play(choice) })
-                    }
-                }
-            }
+                StreamBrowser(
+                    streams = detail.streams,
+                    currentSourceKey = null,
+                    failedSourceKeys = failedSourceKeys,
+                    onSelect = vm::play,
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                )
         }
     }
 }

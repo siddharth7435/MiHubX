@@ -14,6 +14,7 @@ import com.mihubx.app.data.LibraryEntity
 import com.mihubx.app.data.MediaRef
 import com.mihubx.app.data.ProviderPreset
 import com.mihubx.app.data.StreamChoice
+import com.mihubx.app.data.SeekableSourceCache
 import com.mihubx.app.data.TmdbDetails
 import com.mihubx.app.data.TmdbTitle
 import com.mihubx.app.data.TorrentPlayback
@@ -38,6 +39,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.security.MessageDigest
 
 private data class AddonCatalogSearch(val items: List<MediaRef>, val hasMore: Boolean, val catalogCount: Int)
 
@@ -86,6 +88,7 @@ data class AppUiState(
     val playbackStatus: String? = null,
     val playbackStarting: Boolean = false,
     val playbackProgress: Float? = null,
+    val failedSourceKeys: Set<String> = emptySet(),
     val playerProgressId: String = "",
     val playerResumePositionMs: Long? = null,
     val playerSubtitles: List<AddonSubtitle> = emptyList(),
@@ -107,6 +110,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var episodeRequestId = 0L
     private var streamRequestId = 0L
     private var playbackRequestId = 0L
+    private var seekableDownloadJob: Job? = null
+    private var pendingResumeEntry: ContinueWatchingEntry? = null
     private val failedPlaybackSources = mutableSetOf<String>()
     private val _state = MutableStateFlow(
         AppUiState(
@@ -443,7 +448,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!current.searchBusy && !page.loading && page.page < page.totalPages) runSearch(page.page + 1, true)
     }
 
-    fun openDetails(item: MediaRef, resumeSeason: Int? = null, resumeEpisode: Int? = null) {
+    fun openDetails(
+        item: MediaRef,
+        resumeSeason: Int? = null,
+        resumeEpisode: Int? = null,
+        continueEntry: ContinueWatchingEntry? = null,
+    ) {
+        pendingResumeEntry = continueEntry
         detailsJob?.cancel()
         streamScanJob?.cancel()
         val requestId = ++detailsRequestId
@@ -524,7 +535,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         failedPlaybackSources.clear()
         val requestId = ++streamRequestId
         streamScanJob?.cancel()
-        _state.update { it.copy(details = it.details?.copy(loading = true, error = null, streams = emptyList())) }
+        _state.update { it.copy(details = it.details?.copy(loading = true, error = null, streams = emptyList()), failedSourceKeys = emptySet()) }
         streamScanJob = viewModelScope.launch {
             val providers = graph.database.addons().enabled()
             val base = details?.imdb ?: item.contentId
@@ -562,7 +573,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else -> null
             }
             _state.update { state -> state.copy(details = state.details?.copy(streams = unique, loading = false, error = diagnostic)) }
-            if (autoPlay) {
+            val pendingResume = pendingResumeEntry
+            if (pendingResume != null && pendingResume.progressId == "$protocolType:$id") {
+                pendingResumeEntry = null
+                val exactSource = unique.firstOrNull {
+                    it.matchesResumeSource(pendingResume.lastSourceProviderKey, pendingResume.lastSourceFingerprint)
+                }
+                val sameProviderQuality = unique.firstOrNull {
+                    it.isPlayable && it.providerKey == pendingResume.lastSourceProviderKey &&
+                        it.resumeQualityKey() == pendingResume.lastSourceQualityKey
+                }
+                val choice = exactSource ?: sameProviderQuality ?: unique.firstOrNull(StreamChoice::isPlayable)
+                if (choice != null) {
+                    val matched = exactSource != null || sameProviderQuality != null
+                    if (!matched) _state.update { it.copy(toast = "The previous source was unavailable; resuming with the best available source.") }
+                    play(choice, pendingResume.positionMs)
+                } else {
+                    _state.update { it.copy(toast = "No playable source is available to resume this title.") }
+                }
+            } else if (autoPlay) {
                 val nextChoice = unique.firstOrNull(StreamChoice::isPlayable)
                 if (nextChoice != null) play(nextChoice)
                 else _state.update { it.copy(toast = "No playable HTTP(S) or torrent stream was returned for the next episode.") }
@@ -571,7 +600,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resumeContinueWatching(entry: ContinueWatchingEntry) {
-        openDetails(entry.toMediaRef(), entry.seasonNumber, entry.episodeNumber)
+        openDetails(entry.toMediaRef(), entry.seasonNumber, entry.episodeNumber, continueEntry = entry)
     }
 
     fun removeContinueWatching(entry: ContinueWatchingEntry) {
@@ -610,6 +639,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             episodeTitle = episode?.name,
             positionMs = positionMs,
             durationMs = durationMs,
+            lastSourceProviderKey = current.playerStream?.providerKey,
+            lastSourceFingerprint = current.playerStream?.resumeFingerprint(),
+            lastSourceQualityKey = current.playerStream?.resumeQualityKey(),
         )
         _state.update { it.copy(continueWatching = continueStore.put(entry)) }
     }
@@ -628,15 +660,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun play(choice: StreamChoice, resumePositionMs: Long? = null) {
+        if (seekableDownloadJob?.isActive == true) {
+            seekableDownloadJob?.cancel()
+            SeekableSourceCache.cancel()
+        }
         failedPlaybackSources.remove(choice.sourceIdentity()) // An explicit user choice gets a fresh attempt.
+        _state.update { it.copy(failedSourceKeys = it.failedSourceKeys - choice.sourceKey) }
         val requestId = ++playbackRequestId
         val directUrl = choice.playableUrl
         if (directUrl != null) {
             _state.update { it.copy(playbackStatus = null, playbackStarting = false, playbackProgress = null) }
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { TorrentPlayback.stop() }
+                val cachedUrl = runCatching { SeekableSourceCache.cachedFile(getApplication<Application>(), choice) }
+                    .getOrNull()?.let { android.net.Uri.fromFile(it).toString() }
                 withContext(Dispatchers.Main) {
-                    if (requestId == playbackRequestId) activatePlayer(choice, directUrl, resumePositionMs)
+                    if (requestId == playbackRequestId) activatePlayer(choice, cachedUrl ?: directUrl, resumePositionMs)
                 }
             }
             return
@@ -698,6 +737,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun makeSourceSeekable(choice: StreamChoice) {
+        val current = _state.value
+        if (current.playerStream?.sourceIdentity() != choice.sourceIdentity() || choice.playableUrl == null) return
+        if (seekableDownloadJob?.isActive == true) {
+            _state.update { it.copy(toast = "A seekable copy is already being prepared.") }
+            return
+        }
+        val requestId = playbackRequestId
+        seekableDownloadJob = viewModelScope.launch {
+            _state.update { it.copy(playbackStarting = true, playbackStatus = "Preparing a complete local copy so this source can seek…", playbackProgress = 0f, toast = null) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    SeekableSourceCache.download(getApplication<Application>(), choice) { downloaded, total ->
+                        viewModelScope.launch(Dispatchers.Main.immediate) {
+                            if (requestId != playbackRequestId) return@launch
+                            val totalLabel = if (total > 0L) formatBytes(total) else "size unknown"
+                            val progress = if (total > 0L) (downloaded.toDouble() / total).toFloat().coerceIn(0f, 1f) else null
+                            _state.update { it.copy(playbackStatus = "Downloading seekable copy · ${formatBytes(downloaded)} of $totalLabel", playbackProgress = progress) }
+                        }
+                    }
+                }
+            }
+            if (requestId != playbackRequestId) return@launch
+            result.onSuccess { file ->
+                val position = _state.value.playerResumePositionMs ?: 0L
+                _state.update { it.copy(playbackStarting = false, playbackStatus = null, playbackProgress = null, toast = "Local copy ready. Reopening this source with seeking enabled.") }
+                activatePlayer(choice, android.net.Uri.fromFile(file).toString(), position)
+            }.onFailure { error ->
+                _state.update { it.copy(playbackStarting = false, playbackStatus = null, playbackProgress = null, toast = "Could not make this source seekable: ${error.message?.take(150) ?: "download failed"}") }
+            }
+        }
+    }
+
+    private fun formatBytes(value: Long): String = when {
+        value >= 1L shl 30 -> "%.1f GB".format(value.toDouble() / (1L shl 30))
+        value >= 1L shl 20 -> "%.0f MB".format(value.toDouble() / (1L shl 20))
+        else -> "%.0f KB".format(value.toDouble() / (1L shl 10))
+    }
+
     fun onStreamReady(
         choice: StreamChoice,
         seekable: Boolean,
@@ -709,6 +787,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         positionMs: Long,
     ) {
         if (_state.value.playerStream?.sourceIdentity() != choice.sourceIdentity() || choice.playableUrl == null) return
+        if (!seekable) {
+            _state.update { it.copy(toast = "This source is not seekable. Playback will continue on this source; it will not switch automatically for that reason.") }
+        }
         val alternatives = _state.value.details?.streams.orEmpty()
             .filter { it.isPlayable && it.sourceIdentity() != choice.sourceIdentity() && it.sourceIdentity() !in failedPlaybackSources }
         val ranked = compareBy<StreamChoice> { it.advisoryRank }
@@ -716,7 +797,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val torrents = alternatives.filter { it.torrentPlayable }
         val fallback = when {
             !hasVideoTrack -> direct.maxWithOrNull(ranked) ?: torrents.maxWithOrNull(ranked)
-            !seekable -> direct.maxWithOrNull(ranked) ?: torrents.maxWithOrNull(ranked)
             else -> alternatives.takeIf { languageMismatch }?.filter {
                 it.advisoryRank.language > actualLanguageRank
             }?.maxWithOrNull(ranked)
@@ -732,7 +812,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             failedPlaybackSources += choice.sourceIdentity()
             val reason = when {
                 !hasVideoTrack -> "This source has no selected video track."
-                !seekable -> "This source is not seekable."
                 languageMismatch && fallback.advisoryRank.language > actualLanguageRank -> "The selected audio is not your preferred language."
                 fallback.advisoryRank.audio > actualAudioRank -> "A better audio format is advertised."
                 else -> "A higher-resolution stream is advertised."
@@ -741,8 +820,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             play(fallback, positionMs)
         } else if (!hasVideoTrack) {
             _state.update { it.copy(toast = "This source reports no video track. Select another source or check the stream format.") }
-        } else if (!seekable) {
-            _state.update { it.copy(toast = "This source is not seekable; no seekable alternative was available.") }
         }
     }
 
@@ -751,6 +828,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onStreamFailed(choice: StreamChoice, positionMs: Long) {
         if (_state.value.playerStream?.sourceIdentity() != choice.sourceIdentity()) return
         failedPlaybackSources += choice.sourceIdentity()
+        _state.update { it.copy(failedSourceKeys = it.failedSourceKeys + choice.sourceKey) }
         val remaining = _state.value.details?.streams.orEmpty()
             .filter { it.isPlayable && it.sourceIdentity() !in failedPlaybackSources }
         val next = remaining.filter { it.playableUrl != null }
@@ -774,12 +852,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissPlaybackStatus(cancel: Boolean = false) {
         if (cancel && _state.value.playbackStarting) {
             playbackRequestId++
-            viewModelScope.launch(Dispatchers.IO) { TorrentPlayback.stop() }
+            seekableDownloadJob?.cancel()
+            viewModelScope.launch(Dispatchers.IO) { SeekableSourceCache.cancel(); TorrentPlayback.stop() }
         }
         _state.update { it.copy(playbackStatus = null, playbackStarting = false, playbackProgress = null) }
     }
 
-    private fun StreamChoice.sourceIdentity(): String = "$providerKey:${torrentInfoHash ?: playableUrl ?: stream.url.orEmpty()}"
+    private fun StreamChoice.sourceIdentity(): String = sourceKey
+
+    private fun StreamChoice.resumeFingerprint(): String? {
+        val value = torrentInfoHash?.lowercase() ?: playableUrl ?: return null
+        return MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun StreamChoice.resumeQualityKey(): String =
+        "${advisoryRank.language}:${advisoryRank.audio}:${advisoryRank.resolution}"
+
+    private fun StreamChoice.matchesResumeSource(providerKey: String?, fingerprint: String?): Boolean =
+        !providerKey.isNullOrBlank() && !fingerprint.isNullOrBlank() &&
+            this.providerKey == providerKey && resumeFingerprint() == fingerprint
 
     private fun activatePlayer(choice: StreamChoice, url: String, resumePositionMs: Long?) {
         val progressId = "${choice.type}:${choice.mediaId}"
@@ -834,13 +926,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closePlayer() {
         playbackRequestId++
+        seekableDownloadJob?.cancel()
+        viewModelScope.launch(Dispatchers.IO) { SeekableSourceCache.cancel() }
         _state.update { it.copy(playerUrl = null, playerStream = null, playerProgressId = "", playerResumePositionMs = null, playerSubtitles = emptyList(), playbackStatus = null, playbackStarting = false) }
         viewModelScope.launch(Dispatchers.IO) { TorrentPlayback.stop() }
     }
     fun closeDetails() {
         if (_state.value.playbackStarting) {
             playbackRequestId++
-            viewModelScope.launch(Dispatchers.IO) { TorrentPlayback.stop() }
+            seekableDownloadJob?.cancel()
+            viewModelScope.launch(Dispatchers.IO) { SeekableSourceCache.cancel(); TorrentPlayback.stop() }
         }
         detailsJob?.cancel()
         streamScanJob?.cancel()
