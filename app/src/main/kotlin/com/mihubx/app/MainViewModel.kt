@@ -717,14 +717,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val fallback = when {
             !hasVideoTrack -> direct.maxWithOrNull(ranked) ?: torrents.maxWithOrNull(ranked)
             !seekable -> direct.maxWithOrNull(ranked) ?: torrents.maxWithOrNull(ranked)
-            else -> alternatives.filter { it.advisoryRank.audio > actualAudioRank }.maxWithOrNull(ranked)
-                ?: alternatives.takeIf { languageMismatch }?.filter {
-                    it.advisoryRank.audio >= actualAudioRank && it.advisoryRank.language > actualLanguageRank
-                }?.maxWithOrNull(ranked)
+            else -> alternatives.takeIf { languageMismatch }?.filter {
+                it.advisoryRank.language > actualLanguageRank
+            }?.maxWithOrNull(ranked)
+                ?: alternatives.filter { it.advisoryRank.audio > actualAudioRank }.maxWithOrNull(ranked)
                 ?: alternatives.filter {
                     actualHeight > 0 &&
-                        it.advisoryRank.audio >= actualAudioRank &&
                         it.advisoryRank.language >= actualLanguageRank &&
+                        it.advisoryRank.audio >= actualAudioRank &&
                         advertisedHeight(it.advisoryRank.resolution) > actualHeight
                 }.maxWithOrNull(ranked)
         }
@@ -733,8 +733,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val reason = when {
                 !hasVideoTrack -> "This source has no selected video track."
                 !seekable -> "This source is not seekable."
-                fallback.advisoryRank.audio > actualAudioRank -> "A better audio format is advertised."
                 languageMismatch && fallback.advisoryRank.language > actualLanguageRank -> "The selected audio is not your preferred language."
+                fallback.advisoryRank.audio > actualAudioRank -> "A better audio format is advertised."
                 else -> "A higher-resolution stream is advertised."
             }
             _state.update { it.copy(toast = "$reason Trying the best matching source…") }

@@ -161,6 +161,7 @@ fun PlayerOverlay(
     }
     val delayUs = remember(playbackKey) { AtomicLong(prefs.getLong("subtitle_delay_$playbackKey", 0L)) }
     val preferredAudio = remember { prefs.getString("audio_language", null) }
+    val preferredAudioLanguages = remember(preferredAudio) { audioLanguagePreferenceOrder(preferredAudio) }
     val preferredText = remember { prefs.getString("subtitle_language", null) }
     val subtitlesDisabled = remember { prefs.getBoolean("subtitle_disabled", false) }
     val savedSpeed = remember(playbackKey) { prefs.getFloat("speed_$playbackKey", 1f) }
@@ -198,7 +199,7 @@ fun PlayerOverlay(
             .build().apply {
                 setHandleAudioBecomingNoisy(true)
                 trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
-                    if (preferredAudio.isNullOrBlank()) setPreferredAudioLanguage("hi") else setPreferredAudioLanguage(preferredAudio)
+                    setPreferredAudioLanguages(*preferredAudioLanguages)
                     setPreferredAudioMimeTypes("audio/eac3-joc")
                     preferredText?.let(::setPreferredTextLanguage)
                     if (subtitlesDisabled) setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -269,8 +270,32 @@ fun PlayerOverlay(
 
     DisposableEffect(player, playbackKey, currentStream) {
         var resumeApplied = savedPosition <= 10_000L
+        var languageOverrideApplied = false
         val listener = object : Player.Listener {
-            override fun onTracksChanged(tracksNow: Tracks) { tracks = tracksNow }
+            override fun onTracksChanged(tracksNow: Tracks) {
+                tracks = tracksNow
+                if (!languageOverrideApplied && normalizeAudioLanguageTag(preferredAudioLanguages.firstOrNull()) == "hi") {
+                    val hindiTrack = tracksNow.groups.asSequence()
+                        .filter { it.type == C.TRACK_TYPE_AUDIO }
+                        .flatMap { group ->
+                            (0 until group.length).asSequence()
+                                .filter { index -> group.isTrackSupported(index) && normalizeAudioLanguageTag(group.getTrackFormat(index).language) == "hi" }
+                                .map { index -> group to index }
+                        }
+                        .maxWithOrNull(compareBy<Pair<Tracks.Group, Int>> { (group, index) -> audioFormatRank(group.getTrackFormat(index)) })
+                    if (hindiTrack != null) {
+                        val (group, index) = hindiTrack
+                        if (!group.isTrackSelected(index)) {
+                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+                                .build()
+                        }
+                        languageOverrideApplied = true
+                    }
+                }
+            }
             override fun onPlaybackStateChanged(state: Int) {
                 playbackState = state
                 if (state == Player.STATE_READY && !sourceChecked) {
@@ -281,8 +306,10 @@ fun PlayerOverlay(
                             group.getTrackFormat(index).language?.lowercase()?.takeIf { it.isNotBlank() && it != "und" }
                         }
                     }
-                    val preferredLanguage = (preferredAudio ?: "hi").lowercase().substringBefore('-')
-                    val languageMismatch = audioLanguages.isNotEmpty() && audioLanguages.none { it.startsWith(preferredLanguage) }
+                    val preferredLanguage = normalizeAudioLanguageTag(preferredAudioLanguages.firstOrNull() ?: "hi")
+                    val languageMismatch = audioLanguages.isNotEmpty() && audioLanguages.none {
+                        normalizeAudioLanguageTag(it) == preferredLanguage
+                    }
                     val selectedVideoFormats = currentTracks.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
                         (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it) }
                     }
@@ -291,18 +318,10 @@ fun PlayerOverlay(
                     val selectedAudioFormats = currentTracks.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { group ->
                         (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it) }
                     }
-                    val actualAudioRank = selectedAudioFormats.maxOfOrNull { format ->
-                        when {
-                            format.sampleMimeType == "audio/eac3-joc" || format.codecs?.contains("joc", ignoreCase = true) == true -> 5
-                            format.channelCount >= 8 -> 4
-                            format.channelCount >= 6 -> 3
-                            format.channelCount >= 2 -> 2
-                            else -> 0
-                        }
-                    } ?: 0
+                    val actualAudioRank = selectedAudioFormats.maxOfOrNull(::audioFormatRank) ?: 0
                     val actualLanguageRank = when {
-                        audioLanguages.any { it.startsWith("hi") } -> 3
-                        audioLanguages.any { it.startsWith("en") } -> 2
+                        audioLanguages.any { normalizeAudioLanguageTag(it) == "hi" } -> 3
+                        audioLanguages.any { normalizeAudioLanguageTag(it) == "en" } -> 2
                         audioLanguages.isNotEmpty() -> 1
                         else -> 0
                     }
@@ -684,7 +703,7 @@ private fun PlayerOptionsPanel(
                         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                             .setTrackTypeDisabled(type, false).clearOverridesOfType(type)
                             .setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.index)).build()
-                        option.format.language?.takeIf { it.isNotBlank() }?.let { lang ->
+                        option.format.language?.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }?.let { lang ->
                             val key = if (type == C.TRACK_TYPE_AUDIO) "audio_language" else "subtitle_language"
                             prefs.edit().putString(key, lang).apply()
                             if (type == C.TRACK_TYPE_TEXT) prefs.edit().putBoolean("subtitle_disabled", false).apply()
@@ -747,6 +766,30 @@ private fun TrackOptionRow(label: String, selected: Boolean, enabled: Boolean = 
         .padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = if (enabled) Color.White else Color.White.copy(alpha = .45f), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
+}
+
+private fun audioFormatRank(format: Format): Int = when {
+    format.sampleMimeType == "audio/eac3-joc" || format.codecs?.contains("joc", ignoreCase = true) == true -> 5
+    format.channelCount >= 8 -> 4
+    format.channelCount >= 6 -> 3
+    format.channelCount >= 2 -> 2
+    else -> 0
+}
+
+private fun normalizeAudioLanguageTag(language: String?): String {
+    val tag = language?.trim()?.lowercase()?.replace('_', '-')?.substringBefore('-').orEmpty()
+    return when (tag) {
+        "hi", "hin", "hindi" -> "hi"
+        "en", "eng", "english" -> "en"
+        else -> tag
+    }
+}
+
+private fun audioLanguagePreferenceOrder(preferred: String?): Array<String> = when (normalizeAudioLanguageTag(preferred)) {
+    // For English/Hindi choices, keep Hindi first and fall back to English when no Hindi track exists.
+    "hi", "en" -> arrayOf("hi", "hin", "en", "eng")
+    else -> preferred?.takeIf(String::isNotBlank)?.let { arrayOf(it, "hi", "hin", "en", "eng") }
+        ?: arrayOf("hi", "hin", "en", "eng")
 }
 
 private data class TrackOption(val group: Tracks.Group, val index: Int, val type: Int, val format: Format, val selected: Boolean, val supported: Boolean, val label: String)

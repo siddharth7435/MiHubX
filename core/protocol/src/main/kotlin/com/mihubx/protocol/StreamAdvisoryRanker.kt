@@ -12,22 +12,24 @@ data class StreamAdvisoryRank(
     val provider: Int,
     val tags: List<String>,
 ) : Comparable<StreamAdvisoryRank> {
-    // Preferred stream order: immersive audio first, then Hindi/English, then resolution.
-    // Availability/seekability is checked against the actual opened source in the player.
+    // Hindi is a hard preference when advertised, then English; within a language tier choose
+    // the strongest advertised audio, and use resolution as the final quality tiebreaker.
+    // Seekability is verified against the actual opened source in the player.
     override fun compareTo(other: StreamAdvisoryRank): Int =
-        compareValuesBy(this, other, StreamAdvisoryRank::audio, StreamAdvisoryRank::language, StreamAdvisoryRank::resolution, StreamAdvisoryRank::provider)
+        compareValuesBy(this, other, StreamAdvisoryRank::language, StreamAdvisoryRank::audio, StreamAdvisoryRank::resolution, StreamAdvisoryRank::provider)
 }
 
 object StreamAdvisoryRanker {
     fun rank(stream: AddonStream, providerName: String): StreamAdvisoryRank {
-        // Only human-facing manifest fields are considered; no URL path or inferred file metadata.
-        val advertised = listOfNotNull(stream.name, stream.title, stream.description).joinToString(" ")
+        // Use provider-supplied labels and filename metadata only; never infer quality from URL paths.
+        val filename = runCatching { stream.behaviorHints?.get("filename")?.asString }.getOrNull()
+        val advertised = listOfNotNull(stream.name, stream.title, stream.description, filename).joinToString(" ")
         val text = advertised.lowercase()
         val resolution = when {
-            Regex("(?<!\\d)(2160\\s*p|4k|uhd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 6
-            Regex("(?<!\\d)(1440\\s*p|2k)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 5
-            Regex("(?<!\\d)(1080\\s*p|fhd|full\\s*hd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 4
-            Regex("(?<!\\d)(720\\s*p|hd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 3
+            Regex("(?<!\\d)(2160\\s*p?|3840\\s*[x×]\\s*2160|4\\s*k|uhd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 6
+            Regex("(?<!\\d)(1440\\s*p?|2560\\s*[x×]\\s*1440|2\\s*k)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 5
+            Regex("(?<!\\d)(1080\\s*[pi]?|fhd|full\\s*hd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 4
+            Regex("(?<!\\d)(720\\s*p?|hd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 3
             Regex("(?<!\\d)(576\\s*p|480\\s*p|sd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 2
             else -> 0
         }
@@ -39,8 +41,8 @@ object StreamAdvisoryRanker {
             else -> 0
         }
         val language = when {
-            Regex("\\bhindi\\b|\\bhin\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 3
-            Regex("\\benglish\\b|\\beng\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 2
+            Regex("(?<![a-z])(?:hindi|hin|hi)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 3
+            Regex("(?<![a-z])(?:english|eng|en)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 2
             Regex("\\boriginal\\b|\\b(multi|dual)[ -]?audio\\b|\\b(french|spanish|tamil|telugu|bengali|arabic|japanese|korean|german|italian|russian|chinese|portuguese|turkish|thai|malayalam|marathi|punjabi)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 1
             else -> 0
         }
