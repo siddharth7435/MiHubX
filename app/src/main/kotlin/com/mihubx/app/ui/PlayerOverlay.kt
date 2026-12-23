@@ -141,7 +141,7 @@ fun PlayerOverlay(
     streamChoices: List<StreamChoice>,
     currentStream: StreamChoice?,
     failedSourceKeys: Set<String>,
-    onSourceReady: (StreamChoice, seekable: Boolean, hasVideoTrack: Boolean) -> Unit,
+    onSourceReady: (StreamChoice, seekable: Boolean, hasVideoTrack: Boolean) -> Boolean,
     onCombinedReady: (video: StreamChoice, audio: StreamChoice, seekable: Boolean, hasVideoTrack: Boolean, hasAudioTrack: Boolean, hasRequestedAudio: Boolean) -> Boolean,
     onSourceFailed: (video: StreamChoice, audio: StreamChoice?) -> Unit,
     onMakeSeekable: (StreamChoice) -> Unit,
@@ -149,6 +149,7 @@ fun PlayerOverlay(
     onNextEpisode: () -> Unit,
     onSelectStream: (StreamChoice, resumePositionMs: Long) -> Unit,
     onCombineStreams: (video: StreamChoice, audio: StreamChoice, resumePositionMs: Long) -> Unit,
+    onPlayBest: () -> Unit,
     onProgress: (progressId: String, positionMs: Long, durationMs: Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -227,7 +228,7 @@ fun PlayerOverlay(
             .build()
     }
     val mediaSourceFactory = remember(context, currentStream) { createMediaSourceFactory(context, currentStream) }
-    val player = remember(context, url, audioUrl) {
+    val player = remember(context, url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey) {
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -266,10 +267,10 @@ fun PlayerOverlay(
     var bufferedPosition by remember(player) { mutableStateOf(0L) }
     var duration by remember(player) { mutableStateOf(0L) }
     var seekable by remember(player) { mutableStateOf(player.isCurrentMediaItemSeekable) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var sourceChecked by remember(url, audioUrl) { mutableStateOf(false) }
-    var sourceFailureReported by remember(url, audioUrl) { mutableStateOf(false) }
-    var seekMessage by remember(url, audioUrl) { mutableStateOf<String?>(null) }
+    var error by remember(url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey) { mutableStateOf<String?>(null) }
+    var sourceChecked by remember(url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey) { mutableStateOf(false) }
+    var sourceFailureReported by remember(url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey) { mutableStateOf(false) }
+    var seekMessage by remember(url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey) { mutableStateOf<String?>(null) }
     var panel by remember { mutableStateOf<String?>(null) }
     var controls by remember { mutableStateOf(true) }
     var playerControlFocused by remember { mutableStateOf(false) }
@@ -350,12 +351,13 @@ fun PlayerOverlay(
                         normalizeAudioLanguageTag(it) == desiredAudioLanguage
                     }
                     currentStream?.let { choice ->
-                        onSourceReady(choice, player.isCurrentMediaItemSeekable, hasVideoTrack)
-                        audioStream?.let { audioChoice ->
-                            if (!onCombinedReady(choice, audioChoice, player.isCurrentMediaItemSeekable, hasVideoTrack, hasAudioTrack, hasRequestedAudio)) {
-                                player.pause()
-                            }
+                        val accepted = if (audioStream == null) {
+                            onSourceReady(choice, player.isCurrentMediaItemSeekable, hasVideoTrack)
+                        } else {
+                            val audioChoice = checkNotNull(audioStream)
+                            onCombinedReady(choice, audioChoice, player.isCurrentMediaItemSeekable, hasVideoTrack, hasAudioTrack, hasRequestedAudio)
                         }
+                        if (!accepted) player.pause()
                     }
                 }
                 if (state == Player.STATE_READY && !resumeApplied) {
@@ -399,7 +401,7 @@ fun PlayerOverlay(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(player, url, audioUrl, subtitleConfigs) {
+    LaunchedEffect(player, url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey, subtitleConfigs) {
         val videoItem = MediaItem.Builder().setUri(url).setSubtitleConfigurations(subtitleConfigs)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build()
         if (audioUrl != null) {
@@ -413,6 +415,15 @@ fun PlayerOverlay(
         }
         player.prepare()
         player.playWhenReady = true
+    }
+    LaunchedEffect(player, url, audioUrl, currentStream, audioStream) {
+        delay(18_000L)
+        if (player.playbackState != Player.STATE_READY && player.playbackState != Player.STATE_ENDED && !sourceFailureReported) {
+            sourceFailureReported = true
+            error = "This source did not become ready within 18 seconds. Try the next checked option."
+            player.pause()
+            currentStream?.let { onSourceFailed(it, audioStream) }
+        }
     }
     LaunchedEffect(player, playbackKey) {
         var lastPersistedPosition = 0L
@@ -725,6 +736,7 @@ fun PlayerOverlay(
                 brightness = playbackBrightness, onBrightnessChange = ::setPlaybackBrightness,
                 onResetBrightness = ::resetPlaybackBrightness,
                 onCombineStreams = { videoChoice, audioChoice -> onCombineStreams(videoChoice, audioChoice, player.currentPosition.coerceAtLeast(0L)); panel = null },
+                onPlayBest = { onPlayBest(); panel = null },
                 onClose = { panel = null }, panelFocusRequester = panelFocusRequester,
                 modifier = Modifier.align(Alignment.Center).fillMaxWidth(if (compact) .92f else .60f),
             )
@@ -781,6 +793,7 @@ private fun PlayerOptionsPanel(
     failedSourceKeys: Set<String>, brightness: Float, onBrightnessChange: (Float) -> Unit, onResetBrightness: () -> Unit,
     onSelectStream: (StreamChoice, resumePositionMs: Long) -> Unit,
     onCombineStreams: (video: StreamChoice, audio: StreamChoice) -> Unit,
+    onPlayBest: () -> Unit,
     onClose: () -> Unit, panelFocusRequester: FocusRequester, modifier: Modifier,
 ) {
     val type = when (panel) { "audio" -> C.TRACK_TYPE_AUDIO; "text" -> C.TRACK_TYPE_TEXT; else -> C.TRACK_TYPE_UNKNOWN }
@@ -850,6 +863,7 @@ private fun PlayerOptionsPanel(
                     onClose()
                 },
                 onCombine = onCombineStreams,
+                onPlayBest = onPlayBest,
                 modifier = Modifier.fillMaxWidth(),
             )
             "sync" -> {

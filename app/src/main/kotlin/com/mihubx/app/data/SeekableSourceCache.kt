@@ -20,6 +20,7 @@ internal object SeekableSourceCache {
         OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.MINUTES)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -27,6 +28,12 @@ internal object SeekableSourceCache {
     @Volatile private var activeCall: Call? = null
 
     fun cancel() { activeCall?.cancel() }
+
+    fun canMakeSeekable(choice: StreamChoice): Boolean {
+        val url = choice.playableUrl ?: return false
+        val path = runCatching { URI(url).path.orEmpty() }.getOrDefault("").lowercase()
+        return !path.endsWith(".m3u8") && !path.endsWith(".mpd")
+    }
 
     fun cachedFile(context: Context, choice: StreamChoice): File? {
         val url = choice.playableUrl ?: return null
@@ -46,8 +53,16 @@ internal object SeekableSourceCache {
         val directory = cacheDirectory(context)
         cachedFile(context, choice)?.let { return it }
         val key = fingerprint(url)
-        // Keep the opt-in cache bounded: one complete seekable copy at a time.
-        directory.listFiles()?.filter { it.isFile && !it.name.startsWith("$key.") }?.forEach(File::delete)
+        // Keep at most two complete sources so Play Best can pair one cached input with another.
+        // Evict older complete entries and all abandoned partials before starting this copy.
+        val otherComplete = directory.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".complete") && it.name != "$key.complete" }
+            ?.sortedByDescending(File::lastModified).orEmpty()
+        otherComplete.drop(1).forEach { marker ->
+            val oldKey = marker.name.removeSuffix(".complete")
+            directory.listFiles()?.filter { it.isFile && it.name.startsWith("$oldKey.") }?.forEach(File::delete)
+        }
+        directory.listFiles()?.filter { it.isFile && it.name.endsWith(".part") && it.name != "$key.part" }?.forEach(File::delete)
         directory.listFiles()?.filter { it.isFile && it.name.startsWith("$key.") && it.name != "$key.complete" }?.forEach(File::delete)
         val partial = File(directory, "$key.part")
         val requestBuilder = Request.Builder().url(url).header("Accept-Encoding", "identity").get()
@@ -64,6 +79,7 @@ internal object SeekableSourceCache {
                     "Live/adaptive playlists cannot be converted into a single seekable file."
                 }
                 val total = body.contentLength()
+                check(total > 0L) { "This source does not report a finite content length, so it cannot be cached safely for seeking." }
                 val storageLimit = (directory.usableSpace * 8L / 10L).coerceAtMost(MAX_FILE_BYTES)
                 check(storageLimit > 0L) { "No free app storage is available for a seekable copy." }
                 check(total <= 0L || total <= storageLimit) {

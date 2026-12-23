@@ -3,10 +3,14 @@ package com.mihubx.app.data
 import com.google.gson.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /** Small, bounded HTTP availability probe; torrents are checked only when their swarm is opened. */
 internal object StreamHealthChecker {
+    private data class RangeCheck(val checkedAtMs: Long, val supported: Boolean)
+    private const val RANGE_CHECK_CACHE_MS = 30_000L
+    private val rangeChecks = ConcurrentHashMap<String, RangeCheck>()
     private val client by lazy {
         OkHttpClient.Builder()
             .connectTimeout(1, TimeUnit.SECONDS)
@@ -32,7 +36,15 @@ internal object StreamHealthChecker {
         val url = choice.playableUrl ?: return false
         val path = url.substringBefore('?').lowercase()
         if (path.endsWith(".m3u8") || path.endsWith(".mpd")) return false
-        return requestCode(choice, url, "GET", range = true) == 206
+        val key = choice.sourceKey
+        val now = System.currentTimeMillis()
+        rangeChecks[key]?.takeIf { now - it.checkedAtMs < RANGE_CHECK_CACHE_MS }?.let { return it.supported }
+        val supported = requestCode(choice, url, "GET", range = true) == 206
+        rangeChecks[key] = RangeCheck(now, supported)
+        if (rangeChecks.size > 512) rangeChecks.forEach { entryKey, entry ->
+            if (now - entry.checkedAtMs >= RANGE_CHECK_CACHE_MS) rangeChecks.remove(entryKey, entry)
+        }
+        return supported
     }
 
     private fun requestCode(choice: StreamChoice, url: String, method: String, range: Boolean): Int? = try {

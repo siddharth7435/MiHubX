@@ -44,6 +44,7 @@ fun PlayerStreamSelector(
     unavailableSourceKeys: Set<String>,
     onSelect: (StreamChoice) -> Unit,
     onCombine: (video: StreamChoice, audio: StreamChoice) -> Unit,
+    onPlayBest: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listKey = remember(streams) { streams.joinToString("|") { it.sourceKey } }
@@ -82,10 +83,6 @@ fun PlayerStreamSelector(
             .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.audio }.thenBy { it.advisoryRank.provider })
         if (video != null && audio != null && video.sourceKey != audio.sourceKey) onCombine(video, audio)
     }
-    val bestVideo = candidates.filter { it.advisoryRank.resolution > 0 }
-        .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.resolution }.thenBy { it.advisoryRank.audio })
-    val bestHindi = candidates.filter { "Hindi" in sourceLanguages(it) }
-        .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.audio }.thenBy { it.advisoryRank.provider })
     fun combineSelected() {
         val video = candidates.filter { sourceQuality(it) == selectedQuality && it.advisoryRank.resolution > 0 }
             .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.resolution }.thenBy { it.advisoryRank.audio })
@@ -125,15 +122,9 @@ fun PlayerStreamSelector(
                 Text("No ${selectedLanguage.ifBlank { "language" }} source is available at ${selectedQuality.ifBlank { "this quality" }}. Choose another option.", color = Color(0xFFE8B6A9), fontSize = 11.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Quality and language are independent. A matching pair uses one shared Media3 clock; both sources can still rebuffer.", color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                Text("PLAY BEST checks candidates and chooses one source or a compatible pair. You can change quality or audio here; playback won’t switch after it starts.", color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
                 SelectorPill("COMBINE", selected = false, onClick = ::combineSelected)
-                SelectorPill("PLAY BEST", selected = false) {
-                    val singleBest = candidates.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
-                    if (bestVideo != null && bestHindi != null && bestVideo.sourceKey != bestHindi.sourceKey &&
-                        bestVideo.advisoryRank.language != 3 && bestVideo.advisoryRank.resolution > bestHindi.advisoryRank.resolution) {
-                        onCombine(bestVideo, bestHindi)
-                    } else singleBest?.let(onSelect)
-                }
+                SelectorPill("PLAY BEST", selected = false, onClick = onPlayBest)
             }
         }
         Text("Combining requires range-seekable inputs and compatible timelines. At most one torrent can be paired with a direct source. Different edits can still desync or rebuffer.", color = SelectorMuted.copy(alpha = .78f), fontSize = 9.sp, lineHeight = 13.sp)

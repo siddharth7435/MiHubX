@@ -156,6 +156,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 onNextEpisode = viewModel::playNextEpisode,
                 onSelectStream = { choice, resumeMs -> viewModel.play(choice, resumeMs) },
                 onCombineStreams = { videoChoice, audioChoice, resumeMs -> viewModel.playCombined(videoChoice, audioChoice, resumeMs) },
+                onPlayBest = viewModel::playBestStream,
                 onProgress = viewModel::recordPlaybackProgress,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -635,6 +636,7 @@ private fun DetailsOverlay(
     val seasons = metadata?.seasons.orEmpty()
     val item = metadata?.toMediaRef() ?: detail.item
     val compact = LocalConfiguration.current.screenWidthDp < 600
+    var showAllSources by remember(detail.item.key, detail.selectedSeason, detail.selectedEpisode) { mutableStateOf(false) }
     val detailsFocusRequester = remember { FocusRequester() }
     LaunchedEffect(detail.item.key) {
         withFrameNanos { }
@@ -735,18 +737,22 @@ private fun DetailsOverlay(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("PLAYBACK SOURCES", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .7.sp)
+                        Text("SMART PLAYBACK", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .7.sp)
                         val readyCount = detail.streams.count { it.isPlayable && it.sourceKey !in failedSourceKeys }
                         val hiddenCount = detail.streams.count { it.sourceKey in failedSourceKeys }
-                        Text("${detail.streams.size} results · $readyCount ready · $hiddenCount hidden after checks/failures", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+                        Text("${readyCount} checked candidates${if (hiddenCount > 0) " · $hiddenCount filtered" else ""}", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
                     }
-                    if (sourceCheckInProgress) Text("CHECKING HTTP $sourceCheckCompleted/$sourceCheckTotal", color = Brass, fontSize = 10.sp, letterSpacing = 1.sp)
+                    if (sourceCheckInProgress) Text("CHECKING $sourceCheckCompleted/$sourceCheckTotal", color = Brass, fontSize = 10.sp, letterSpacing = 1.sp)
                     else if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
                 }
-                Text("Direct HTTP(S) sources receive a brief reachability check before they appear; HTTP is unencrypted, so only use add-ons you trust. Torrent sources are swarm-dependent and are checked when played. P2P peers can see your network IP, and data use may be substantial.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("PLAY BEST checks seek support and audio/video tracks, then picks one source or a compatible pair. Quality and language can be changed in the player. Streams may still depend on provider availability and network conditions.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
-                StreamBrowser(
+                if (detail.streams.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    ActionChip(if (showAllSources) "HIDE SOURCE LIST" else "MANAGE SOURCES (${detail.streams.size})", onClick = { showAllSources = !showAllSources })
+                }
+                if (showAllSources) StreamBrowser(
                     streams = detail.streams,
                     currentSourceKey = null,
                     failedSourceKeys = failedSourceKeys,
