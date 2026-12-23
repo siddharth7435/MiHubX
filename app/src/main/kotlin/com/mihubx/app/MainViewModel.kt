@@ -701,6 +701,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun reportTorrentProgress(requestId: Long, progress: TorrentPlayback.PeerProgress) {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            if (requestId != playbackRequestId || !_state.value.playbackStarting) return@launch
+            val seconds = (progress.elapsedMs / 1_000L).coerceAtMost(progress.timeoutMs / 1_000L)
+            val timeoutSeconds = (progress.timeoutMs / 1_000L).coerceAtLeast(1L)
+            val peerText = if (progress.connectedPeers == 1) "1 peer connected" else "${progress.connectedPeers} peers connected"
+            val phase = when (progress.phase) {
+                "first media piece" -> "Waiting for the first media piece"
+                else -> if (progress.connectedPeers > 0) "Fetching torrent metadata" else "Searching for peers"
+            }
+            _state.update {
+                it.copy(
+                    playbackStatus = "$phase · $peerText · ${seconds}s / ${timeoutSeconds}s. Progress is the connection timeout window; your IP is visible to peers.",
+                    playbackProgress = (progress.elapsedMs.toFloat() / progress.timeoutMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f),
+                )
+            }
+        }
+    }
+
     fun play(choice: StreamChoice, resumePositionMs: Long? = null) {
         if (seekableDownloadJob?.isActive == true) {
             seekableDownloadJob?.cancel()
@@ -729,7 +748,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 playbackStarting = true,
-                playbackStatus = "Searching for peers · 0 connected · attempt 0 / 60 sec. Progress shows the timeout window, not download completion. Your IP is visible to peers.",
+                playbackStatus = "Searching for torrent metadata · 0 peers · 0 / 20 sec. This is a startup timeout, not download progress. Your IP is visible to peers.",
                 playbackProgress = 0f,
                 toast = null,
             )
@@ -738,19 +757,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = runCatching {
                 val fileIndex = runCatching { choice.stream.behaviorHints?.get("fileIdx")?.asInt?.takeIf { it >= 0 } }.getOrNull()
                 TorrentPlayback.prepare(checkNotNull(choice.torrentInfoHash), choice.torrentTrackers, fileIndex) { progress ->
-                    viewModelScope.launch(Dispatchers.Main.immediate) {
-                        if (requestId != playbackRequestId || !_state.value.playbackStarting) return@launch
-                        val seconds = (progress.elapsedMs / 1_000L).coerceAtMost(progress.timeoutMs / 1_000L)
-                        val timeoutSeconds = (progress.timeoutMs / 1_000L).coerceAtLeast(1L)
-                        val peerText = if (progress.connectedPeers == 1) "1 peer connected" else "${progress.connectedPeers} peers connected"
-                        val phase = if (progress.connectedPeers > 0) "Fetching torrent metadata" else "Searching for peers"
-                        _state.update {
-                            it.copy(
-                                playbackStatus = "$phase · $peerText · attempt ${seconds}s / ${timeoutSeconds}s. Progress is the connection timeout window; your IP is visible to peers.",
-                                playbackProgress = (progress.elapsedMs.toFloat() / progress.timeoutMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f),
-                            )
-                        }
-                    }
+                    reportTorrentProgress(requestId, progress)
                 }
             }
             if (result.isFailure) runCatching { TorrentPlayback.stop() }
@@ -831,7 +838,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     videoChoice.torrentPlayable -> TorrentPlayback.prepare(
                         checkNotNull(videoChoice.torrentInfoHash), videoChoice.torrentTrackers,
                         runCatching { videoChoice.stream.behaviorHints?.get("fileIdx")?.asInt?.takeIf { it >= 0 } }.getOrNull(),
-                    )
+                    ) { progress -> reportTorrentProgress(requestId, progress) }
                     else -> checkNotNull(videoChoice.playableUrl)
                 }
                 val audioUrl = when {
@@ -840,7 +847,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     audioChoice.torrentPlayable -> TorrentPlayback.prepare(
                         checkNotNull(audioChoice.torrentInfoHash), audioChoice.torrentTrackers,
                         runCatching { audioChoice.stream.behaviorHints?.get("fileIdx")?.asInt?.takeIf { it >= 0 } }.getOrNull(),
-                    )
+                    ) { progress -> reportTorrentProgress(requestId, progress) }
                     else -> checkNotNull(audioChoice.playableUrl)
                 }
                 check(videoUrl != audioUrl) { "The selected sources resolve to the same media URL; choose a different audio source." }

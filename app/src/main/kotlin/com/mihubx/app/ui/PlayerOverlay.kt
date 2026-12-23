@@ -108,6 +108,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -225,13 +226,7 @@ fun PlayerOverlay(
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
     }
-    val mediaSourceFactory = remember(context) {
-        val http = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(20_000)
-            .setReadTimeoutMs(60_000)
-            .setAllowCrossProtocolRedirects(false)
-        DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
-    }
+    val mediaSourceFactory = remember(context, currentStream) { createMediaSourceFactory(context, currentStream) }
     val player = remember(context, url, audioUrl) {
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
@@ -983,7 +978,12 @@ private fun createMediaSourceFactory(context: Context, choice: StreamChoice?): D
         .setReadTimeoutMs(60_000)
         .setAllowCrossProtocolRedirects(false)
         .setDefaultRequestProperties(headers)
-    return DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
+    val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
+    if (choice?.playableUrl == null && choice?.torrentPlayable == true) {
+        // A dead swarm should produce a clear player error quickly, not endless retry loops.
+        factory.setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
+    }
+    return factory
 }
 
 private fun advertisedHeight(rank: Int): Int = when (rank) { 6 -> 2160; 5 -> 1440; 4 -> 1080; 3 -> 720; 2 -> 480; else -> 0 }
