@@ -64,6 +64,11 @@ jobs:
             tail -n 35 gradle-output.log | sed -n '/^\* Try:/,$p' | while IFS= read -r line; do
               echo "::error::$line"
             done
+            echo "::group::Gradle failure context"
+            tail -n 80 gradle-output.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            echo "::endgroup::"
             exit "$result"
           fi
           cat gradle-output.log
