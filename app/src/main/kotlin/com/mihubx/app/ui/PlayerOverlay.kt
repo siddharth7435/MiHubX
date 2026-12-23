@@ -204,18 +204,24 @@ fun PlayerOverlay(
     }
     val delayUs = remember(playbackKey) { AtomicLong(prefs.getLong("subtitle_delay_$playbackKey", 0L)) }
     val preferredAudio = remember { prefs.getString("audio_language", null) }
-    val preferredAudioLanguages = remember(preferredAudio) { audioLanguagePreferenceOrder(preferredAudio) }
+    val combinedAudioPreference = when (audioStream?.advisoryRank?.language) { 3 -> "hi"; 2 -> "en"; else -> preferredAudio }
+    val preferredAudioLanguages = remember(preferredAudio, audioStream?.sourceKey) {
+        audioLanguagePreferenceOrder(combinedAudioPreference)
+    }
     val preferredText = remember { prefs.getString("subtitle_language", null) }
     val subtitlesDisabled = remember { prefs.getBoolean("subtitle_disabled", false) }
     val savedSpeed = remember(playbackKey) { prefs.getFloat("speed_$playbackKey", 1f) }
-    val targetBufferBytes = remember(context) {
-        val heapClassMb = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.memoryClass ?: 256
-        (heapClassMb.toLong() * 1024L * 1024L * 20L / 100L).coerceIn(24L * 1024L * 1024L, 96L * 1024L * 1024L).toInt()
-    }
     val isTorrentStream = currentStream?.torrentPlayable == true || audioStream?.torrentPlayable == true
+    val targetBufferBytes = remember(context, isTorrentStream) {
+        val heapClassMb = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.memoryClass ?: 256
+        val percent = if (isTorrentStream) 25L else 20L
+        val upperBound = if (isTorrentStream) 128L else 96L
+        (heapClassMb.toLong() * 1024L * 1024L * percent / 100L)
+            .coerceIn(24L * 1024L * 1024L, upperBound * 1024L * 1024L).toInt()
+    }
     val loadControl = remember(targetBufferBytes, isTorrentStream) {
         // Torrent swarms are bursty: build about 90 seconds of runway before rebuffering,
-        // with a 3-minute ceiling and a heap-aware byte cap to avoid runaway TV memory use.
+        // allow one bounded local-bridge retry, and keep the larger byte budget heap-aware.
         DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 if (isTorrentStream) 90_000 else 30_000,
@@ -416,11 +422,12 @@ fun PlayerOverlay(
         player.prepare()
         player.playWhenReady = true
     }
-    LaunchedEffect(player, url, audioUrl, currentStream, audioStream) {
-        delay(18_000L)
+    val sourceReadyTimeoutMs = if (isTorrentStream) 45_000L else 18_000L
+    LaunchedEffect(player, url, audioUrl, currentStream, audioStream, sourceReadyTimeoutMs) {
+        delay(sourceReadyTimeoutMs)
         if (player.playbackState != Player.STATE_READY && player.playbackState != Player.STATE_ENDED && !sourceFailureReported) {
             sourceFailureReported = true
-            error = "This source did not become ready within 18 seconds. Try the next checked option."
+            error = "This source did not become ready within ${sourceReadyTimeoutMs / 1_000L} seconds. Try the next checked option."
             player.pause()
             currentStream?.let { onSourceFailed(it, audioStream) }
         }
@@ -924,8 +931,8 @@ private fun normalizeAudioLanguageTag(language: String?): String {
 }
 
 private fun audioLanguagePreferenceOrder(preferred: String?): Array<String> = when (normalizeAudioLanguageTag(preferred)) {
-    // For English/Hindi choices, keep Hindi first and fall back to English when no Hindi track exists.
-    "hi", "en" -> arrayOf("hi", "hin", "en", "eng")
+    "hi" -> arrayOf("hi", "hin", "en", "eng")
+    "en" -> arrayOf("en", "eng", "hi", "hin")
     else -> preferred?.takeIf(String::isNotBlank)?.let { arrayOf(it, "hi", "hin", "en", "eng") }
         ?: arrayOf("hi", "hin", "en", "eng")
 }
@@ -994,8 +1001,9 @@ private fun createMediaSourceFactory(context: Context, choice: StreamChoice?): D
         .setDefaultRequestProperties(headers)
     val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
     if (choice?.playableUrl == null && choice?.torrentPlayable == true) {
-        // A dead swarm should produce a clear player error quickly, not endless retry loops.
-        factory.setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
+        // Permit one bounded retry: the local bridge may briefly lose a just-requested piece.
+        // The bridge has its own per-piece timeout, so this cannot become an endless retry loop.
+        factory.setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1))
     }
     return factory
 }

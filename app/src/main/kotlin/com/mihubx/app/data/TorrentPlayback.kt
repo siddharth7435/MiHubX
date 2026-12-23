@@ -33,9 +33,10 @@ import kotlin.math.min
 internal object TorrentPlayback {
     private const val TAG = "MiHubXTorrent"
     private const val METADATA_TIMEOUT_MS = 20_000L
-    private const val FIRST_PIECE_TIMEOUT_MS = 25_000L
-    private const val PIECE_TIMEOUT_MS = 20_000L
-    private const val READ_AHEAD_BYTES = 48L * 1024 * 1024
+    private const val FIRST_PIECE_TIMEOUT_MS = 30_000L
+    private const val PIECE_TIMEOUT_MS = 25_000L
+    private const val READ_AHEAD_BYTES = 64L * 1024 * 1024
+    private const val MAX_READ_AHEAD_PIECES = 96
     private val lock = Any()
     private val requests = Executors.newCachedThreadPool { task ->
         Thread(task, "mihubx-torrent-http").apply { isDaemon = true }
@@ -83,46 +84,55 @@ internal object TorrentPlayback {
         val parsed = AddTorrentParams.parseMagnetUri(magnet)
         val wantedHash = parsed.infoHashes.best
         session.download(magnet, File(ctx.cacheDir, "torrent-stream"), TorrentFlags.SEQUENTIAL_DOWNLOAD)
-        val handle = awaitMetadata(session, wantedHash, METADATA_TIMEOUT_MS, onPeerProgress) ?: run {
-            val peers = runCatching { session.find(wantedHash)?.takeIf { it.isValid }?.status()?.numPeers() ?: 0 }.getOrDefault(0)
-            error(if (peers > 0) "Connected to $peers peer(s), but no torrent metadata arrived within 20 seconds. Try another source." else "No torrent peers connected within 20 seconds. The swarm may be offline or this network may block P2P.")
+        try {
+            val handle = awaitMetadata(session, wantedHash, METADATA_TIMEOUT_MS, onPeerProgress) ?: run {
+                val peers = runCatching { session.find(wantedHash)?.takeIf { it.isValid }?.status()?.numPeers() ?: 0 }.getOrDefault(0)
+                error(if (peers > 0) "Connected to $peers peer(s), but no torrent metadata arrived within ${METADATA_TIMEOUT_MS / 1_000}s. Try another source." else "No torrent peers connected within ${METADATA_TIMEOUT_MS / 1_000}s. The swarm may be offline or this network may block P2P.")
+            }
+            val ti = handle.torrentFile() ?: error("Torrent metadata is unavailable.")
+            val files = ti.files()
+            if (files.numFiles() <= 0) error("This torrent contains no files.")
+            val selected = fileIndexHint?.takeIf { it in 0 until files.numFiles() }
+                ?: (0 until files.numFiles()).filter { isVideo(files.fileName(it)) }
+                    .maxByOrNull { files.fileSize(it) }
+                ?: (0 until files.numFiles()).maxByOrNull { files.fileSize(it) }
+                ?: error("No playable file was found in this torrent.")
+            val priorities = Array(files.numFiles()) { Priority.IGNORE }
+            priorities[selected] = Priority.DEFAULT
+            handle.prioritizeFiles(priorities)
+            handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+            handle.resume()
+            val size = files.fileSize(selected)
+            if (size <= 0L) error("Selected torrent file is empty.")
+            val path = File(files.filePath(selected, handle.savePath()))
+            val torrent = ActiveTorrent(
+                hash = wantedHash.toHex().lowercase(Locale.US),
+                handle = handle,
+                fileIndex = selected,
+                file = path,
+                fileOffset = files.fileOffset(selected),
+                fileSize = size,
+                pieceLength = ti.pieceLength().toLong().coerceAtLeast(1L),
+                token = UUID.randomUUID().toString().replace("-", ""),
+            ).also { active = it }
+            val firstPiece = (torrent.fileOffset / torrent.pieceLength).toInt()
+            if (!handle.havePiece(firstPiece)) runCatching { handle.setPieceDeadline(firstPiece, 0) }
+            if (!awaitFirstPiece(handle, firstPiece, FIRST_PIECE_TIMEOUT_MS, onPeerProgress)) {
+                val peers = runCatching { handle.status().numPeers() }.getOrDefault(0)
+                error(if (peers > 0) "No first media piece arrived within ${FIRST_PIECE_TIMEOUT_MS / 1_000}s ($peers peer(s) connected). The swarm may not have this file; try another source." else "No peers supplied a first media piece within ${FIRST_PIECE_TIMEOUT_MS / 1_000}s. Try another source or network.")
+            }
+            val fileReadyDeadline = System.currentTimeMillis() + 5_000L
+            while (!path.isFile && !stopRequested && System.currentTimeMillis() < fileReadyDeadline) Thread.sleep(50)
+            check(path.isFile) { "The first torrent piece arrived, but the selected media file was not created." }
+            streamUrl(torrent)
+        } catch (failure: Throwable) {
+            val key = wantedHash.toHex().lowercase(Locale.US)
+            if (active?.hash == key) removeActive()
+            else runCatching {
+                session.find(wantedHash)?.takeIf { it.isValid }?.let { session.remove(it, SessionHandle.DELETE_FILES) }
+            }
+            throw failure
         }
-        val ti = handle.torrentFile() ?: error("Torrent metadata is unavailable.")
-        val files = ti.files()
-        if (files.numFiles() <= 0) error("This torrent contains no files.")
-        val selected = fileIndexHint?.takeIf { it in 0 until files.numFiles() }
-            ?: (0 until files.numFiles()).filter { isVideo(files.fileName(it)) }
-                .maxByOrNull { files.fileSize(it) }
-            ?: (0 until files.numFiles()).maxByOrNull { files.fileSize(it) }
-            ?: error("No playable file was found in this torrent.")
-        val priorities = Array(files.numFiles()) { Priority.IGNORE }
-        priorities[selected] = Priority.DEFAULT
-        handle.prioritizeFiles(priorities)
-        handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
-        handle.resume()
-        val size = files.fileSize(selected)
-        if (size <= 0L) error("Selected torrent file is empty.")
-        val path = File(files.filePath(selected, handle.savePath()))
-        val torrent = ActiveTorrent(
-            hash = wantedHash.toHex().lowercase(Locale.US),
-            handle = handle,
-            fileIndex = selected,
-            file = path,
-            fileOffset = files.fileOffset(selected),
-            fileSize = size,
-            pieceLength = ti.pieceLength().toLong().coerceAtLeast(1L),
-            token = UUID.randomUUID().toString().replace("-", ""),
-        ).also { active = it }
-        val firstPiece = (torrent.fileOffset / torrent.pieceLength).toInt()
-        if (!handle.havePiece(firstPiece)) runCatching { handle.setPieceDeadline(firstPiece, 0) }
-        if (!awaitFirstPiece(handle, firstPiece, FIRST_PIECE_TIMEOUT_MS, onPeerProgress)) {
-            val peers = runCatching { handle.status().numPeers() }.getOrDefault(0)
-            error(if (peers > 0) "No first media piece arrived within 25 seconds ($peers peer(s) connected). The swarm may not have this file; try another source." else "No peers supplied a first media piece within 25 seconds. Try another source or network.")
-        }
-        val fileReadyDeadline = System.currentTimeMillis() + 5_000L
-        while (!path.isFile && !stopRequested && System.currentTimeMillis() < fileReadyDeadline) Thread.sleep(50)
-        check(path.isFile) { "The first torrent piece arrived, but the selected media file was not created." }
-        streamUrl(torrent)
     }
 
     fun stop() {
@@ -143,9 +153,10 @@ internal object TorrentPlayback {
 
     private fun ensureServer() {
         if (manager == null) {
-            val settings = SettingsPack().connectionsLimit(96).activeDownloads(1)
+            val settings = SettingsPack().connectionsLimit(128).activeDownloads(1)
             settings.setEnableDht(true)
-            settings.setEnableLsd(false)
+            // Also discover peers already on the user's LAN; DHT/trackers still cover internet peers.
+            settings.setEnableLsd(true)
             manager = SessionManager(false).also { it.start(SessionParams(settings)) }
         }
         if (listener == null) {
@@ -264,11 +275,11 @@ internal object TorrentPlayback {
         }
         val handle = torrent.handle
         val lastPiece = ((torrent.fileOffset + torrent.fileSize - 1) / torrent.pieceLength).toInt()
-        val readAheadPieces = (READ_AHEAD_BYTES / torrent.pieceLength).toInt().coerceIn(4, 64)
+        val readAheadPieces = (READ_AHEAD_BYTES / torrent.pieceLength).toInt().coerceIn(8, MAX_READ_AHEAD_PIECES)
         if (!headOnly) {
             val firstPiece = ((torrent.fileOffset + start) / torrent.pieceLength).toInt()
             for (piece in firstPiece..min(lastPiece, firstPiece + readAheadPieces)) {
-                if (!handle.havePiece(piece)) runCatching { handle.setPieceDeadline(piece, ((piece - firstPiece) * 200).coerceAtMost(10_000)) }
+                if (!handle.havePiece(piece)) runCatching { handle.setPieceDeadline(piece, ((piece - firstPiece) * 150).coerceAtMost(15_000)) }
             }
             val firstPieceDeadline = System.currentTimeMillis() + PIECE_TIMEOUT_MS
             while (alive && !socket.isClosed && handle.isValid && !handle.havePiece(firstPiece) && System.currentTimeMillis() < firstPieceDeadline) Thread.sleep(75)
@@ -293,7 +304,7 @@ internal object TorrentPlayback {
             while (pos <= end && alive && !socket.isClosed) {
                 val piece = ((torrent.fileOffset + pos) / torrent.pieceLength).toInt()
                 for (p in piece..min(lastPiece, piece + readAheadPieces)) {
-                    if (!handle.havePiece(p)) runCatching { handle.setPieceDeadline(p, ((p - piece) * 200).coerceAtMost(10_000)) }
+                    if (!handle.havePiece(p)) runCatching { handle.setPieceDeadline(p, ((p - piece) * 150).coerceAtMost(15_000)) }
                 }
                 val pieceDeadline = System.currentTimeMillis() + PIECE_TIMEOUT_MS
                 while (alive && !socket.isClosed && handle.isValid && !handle.havePiece(piece) && System.currentTimeMillis() < pieceDeadline) Thread.sleep(75)

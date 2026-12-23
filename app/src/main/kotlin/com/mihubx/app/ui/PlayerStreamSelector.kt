@@ -127,7 +127,7 @@ fun PlayerStreamSelector(
                 SelectorPill("PLAY BEST", selected = false, onClick = onPlayBest)
             }
         }
-        Text("Combining requires range-seekable inputs and compatible timelines. At most one torrent can be paired with a direct source. Different edits can still desync or rebuffer.", color = SelectorMuted.copy(alpha = .78f), fontSize = 9.sp, lineHeight = 13.sp)
+        Text("Combining works best with seekable inputs; finite direct files can be cached. Non-range playlists may still combine from the beginning without seeking if timelines match. At most one torrent can be paired with a direct source; different edits can still desync or rebuffer.", color = SelectorMuted.copy(alpha = .78f), fontSize = 9.sp, lineHeight = 13.sp)
     }
 }
 

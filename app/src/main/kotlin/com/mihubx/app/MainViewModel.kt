@@ -738,8 +738,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         playBestScanJob = viewModelScope.launch {
             val plans = withContext(Dispatchers.IO) {
-                val videoCandidates = candidates.filter { it.advisoryRank.resolution > 0 && it.advisoryRank.language != 3 }
-                val audioCandidates = candidates.filter { it.advisoryRank.language == 3 }
+                // A Hindi-labelled torrent is still a valid video candidate. Keep language
+                // preference on the separate audio input rather than excluding that video.
+                val videoCandidates = candidates.filter { it.advisoryRank.resolution > 0 }
+                val audioCandidates = candidates.filter {
+                    it.advisoryRank.language > 0 || it.advisoryRank.resolution == 0
+                }
                 val probeCandidates = candidates
                 val slots = Semaphore(PLAY_BEST_PROBE_CONCURRENCY)
                 val checkedCount = AtomicInteger(0)
@@ -772,16 +776,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val pairs = videoCandidates.flatMap { video -> audioCandidates.mapNotNull { audio ->
                     val torrentCount = listOf(video, audio).count { it.playableUrl == null && it.torrentPlayable }
-                    val nonSeekable = listOf(video, audio).filter { seekability[it.sourceIdentity()] != true }
-                    val canCacheInputs = nonSeekable.isNotEmpty() && nonSeekable.all { SeekableSourceCache.canMakeSeekable(it) }
                     if (video.sourceIdentity() == audio.sourceIdentity() || video.type != audio.type || video.mediaId != audio.mediaId ||
-                        video.advisoryRank.resolution <= audio.advisoryRank.resolution || torrentCount > 1 ||
-                        (nonSeekable.isNotEmpty() && !canCacheInputs)
+                        video.advisoryRank.resolution <= audio.advisoryRank.resolution || torrentCount > 1
                     ) null else PlayBestPlan(video, audio)
                 } }.distinctBy { "${it.video.sourceIdentity()}|${it.audio?.sourceIdentity()}" }.sortedWith(
                     compareBy<PlayBestPlan> { listOfNotNull(it.video, it.audio).count { source -> source.sourceKey in previouslyFailedKeys } }
                         .thenBy { listOfNotNull(it.video, it.audio).count { source -> source.playableUrl == null && source.torrentPlayable } }
                         .thenByDescending { it.video.advisoryRank.resolution }
+                        .thenByDescending { it.audio?.advisoryRank?.language ?: 0 }
                         .thenByDescending { it.audio?.advisoryRank?.audio ?: 0 }
                         .thenByDescending { it.video.advisoryRank.provider }
                         .thenByDescending { it.video.advisoryRank.language },
@@ -1027,62 +1029,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 playbackStarting = true,
-                playbackStatus = "Checking both sources for seekable, compatible playback…",
+                playbackStatus = "Preparing compatible video and audio sources…",
                 playbackProgress = null,
                 toast = null,
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
             val result = runCatching {
-                val context = getApplication<Application>()
-                fun cachedUrl(choice: StreamChoice): String? = SeekableSourceCache.cachedFile(context, choice)
-                    ?.let { android.net.Uri.fromFile(it).toString() }
-                var cachedVideo = cachedUrl(videoChoice)
-                var cachedAudio = cachedUrl(audioChoice)
-                val videoSupportsRanges = cachedVideo != null || videoChoice.playableUrl == null ||
-                    StreamHealthChecker.supportsByteRanges(videoChoice)
-                val audioSupportsRanges = cachedAudio != null || audioChoice.playableUrl == null ||
-                    StreamHealthChecker.supportsByteRanges(audioChoice)
-                val needsCache = listOf(videoChoice to videoSupportsRanges, audioChoice to audioSupportsRanges)
-                    .filter { (choice, supportsRanges) -> choice.playableUrl != null && !supportsRanges }
-                    .map { it.first }
-                if (needsCache.isNotEmpty()) {
-                    check(needsCache.size <= 2 && needsCache.all { SeekableSourceCache.canMakeSeekable(it) }) {
-                        "The selected non-seekable source is a playlist or cannot be cached as a finite file."
-                    }
-                    needsCache.forEach { choice ->
-                        val file = SeekableSourceCache.download(context, choice) { downloaded, total ->
-                            reportPairCacheProgress(requestId, choice, downloaded, total)
+                supervisorScope {
+                    val context = getApplication<Application>()
+                    fun cachedUrl(choice: StreamChoice): String? = SeekableSourceCache.cachedFile(context, choice)
+                        ?.let { android.net.Uri.fromFile(it).toString() }
+                    var cachedVideo = cachedUrl(videoChoice)
+                    var cachedAudio = cachedUrl(audioChoice)
+                    val videoSupportsRanges = cachedVideo != null || videoChoice.playableUrl == null ||
+                        StreamHealthChecker.supportsByteRanges(videoChoice)
+                    val audioSupportsRanges = cachedAudio != null || audioChoice.playableUrl == null ||
+                        StreamHealthChecker.supportsByteRanges(audioChoice)
+                    val needsCache = listOf(videoChoice to videoSupportsRanges, audioChoice to audioSupportsRanges)
+                        .filter { (choice, supportsRanges) ->
+                            choice.playableUrl != null && !supportsRanges && SeekableSourceCache.canMakeSeekable(choice)
                         }
-                        val localUrl = android.net.Uri.fromFile(file).toString()
-                        if (choice.sourceIdentity() == videoChoice.sourceIdentity()) cachedVideo = localUrl
-                        if (choice.sourceIdentity() == audioChoice.sourceIdentity()) cachedAudio = localUrl
+                        .map { it.first }
+                    if (torrentChoices.isEmpty()) runCatching { TorrentPlayback.stop() }
+                    val torrentChoice = torrentChoices.singleOrNull()
+                    // Start the torrent swarm while a finite, non-range direct input is cached.
+                    val torrentPreparation = torrentChoice?.let { choice ->
+                        async(Dispatchers.IO) {
+                            TorrentPlayback.prepare(
+                                checkNotNull(choice.torrentInfoHash), choice.torrentTrackers,
+                                runCatching { choice.stream.behaviorHints?.get("fileIdx")?.asInt?.takeIf { it >= 0 } }.getOrNull(),
+                            ) { progress -> reportTorrentProgress(requestId, progress) }
+                        }
+                    }
+                    try {
+                        needsCache.forEach { choice ->
+                            val file = SeekableSourceCache.download(context, choice) { downloaded, total ->
+                                reportPairCacheProgress(requestId, choice, downloaded, total)
+                            }
+                            val localUrl = android.net.Uri.fromFile(file).toString()
+                            if (choice.sourceIdentity() == videoChoice.sourceIdentity()) cachedVideo = localUrl
+                            if (choice.sourceIdentity() == audioChoice.sourceIdentity()) cachedAudio = localUrl
+                        }
+                        val torrentUrl = torrentPreparation?.await()
+                        val videoUrl = when {
+                            cachedVideo != null -> cachedVideo
+                            videoChoice.playableUrl != null -> checkNotNull(videoChoice.playableUrl)
+                            videoChoice.torrentPlayable -> checkNotNull(torrentUrl)
+                            else -> checkNotNull(videoChoice.playableUrl)
+                        }
+                        val audioUrl = when {
+                            cachedAudio != null -> cachedAudio
+                            audioChoice.playableUrl != null -> checkNotNull(audioChoice.playableUrl)
+                            audioChoice.torrentPlayable -> checkNotNull(torrentUrl)
+                            else -> checkNotNull(audioChoice.playableUrl)
+                        }
+                        check(videoUrl != audioUrl) { "The selected sources resolve to the same media URL; choose a different audio source." }
+                        videoUrl to audioUrl
+                    } finally {
+                        if (torrentPreparation?.isActive == true) {
+                            runCatching { TorrentPlayback.stop() }
+                            torrentPreparation.cancel()
+                        }
                     }
                 }
-                check((cachedVideo != null || videoSupportsRanges) && (cachedAudio != null || audioSupportsRanges)) {
-                    "Both combined inputs must be seekable."
-                }
-                if (torrentChoices.isEmpty()) runCatching { TorrentPlayback.stop() }
-                val videoUrl = when {
-                    cachedVideo != null -> cachedVideo
-                    videoChoice.playableUrl != null -> checkNotNull(videoChoice.playableUrl)
-                    videoChoice.torrentPlayable -> TorrentPlayback.prepare(
-                        checkNotNull(videoChoice.torrentInfoHash), videoChoice.torrentTrackers,
-                        runCatching { videoChoice.stream.behaviorHints?.get("fileIdx")?.asInt?.takeIf { it >= 0 } }.getOrNull(),
-                    ) { progress -> reportTorrentProgress(requestId, progress) }
-                    else -> checkNotNull(videoChoice.playableUrl)
-                }
-                val audioUrl = when {
-                    cachedAudio != null -> cachedAudio
-                    audioChoice.playableUrl != null -> checkNotNull(audioChoice.playableUrl)
-                    audioChoice.torrentPlayable -> TorrentPlayback.prepare(
-                        checkNotNull(audioChoice.torrentInfoHash), audioChoice.torrentTrackers,
-                        runCatching { audioChoice.stream.behaviorHints?.get("fileIdx")?.asInt?.takeIf { it >= 0 } }.getOrNull(),
-                    ) { progress -> reportTorrentProgress(requestId, progress) }
-                    else -> checkNotNull(audioChoice.playableUrl)
-                }
-                check(videoUrl != audioUrl) { "The selected sources resolve to the same media URL; choose a different audio source." }
-                videoUrl to audioUrl
             }
             if (result.isFailure && torrentChoices.isNotEmpty()) runCatching { TorrentPlayback.stop() }
             withContext(Dispatchers.Main) {
@@ -1183,7 +1193,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             !hasVideoTrack -> "The selected video source exposes no video track."
             !hasAudioTrack -> "The selected audio source exposes no audio track."
             !hasRequestedAudio -> "The requested audio language was not reported by the player."
-            !seekable -> "The combined timeline is not seekable."
             else -> null
         }
         if (rejection != null) {
@@ -1205,6 +1214,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playBestPlans = emptyList()
         playBestPlanIndex = 0
         playBestResumePositionMs = null
+        if (!seekable) {
+            _state.update { it.copy(toast = "Combined video/audio playback is ready, but one input cannot seek. Playback starts at the beginning.") }
+        }
         return true
     }
 
