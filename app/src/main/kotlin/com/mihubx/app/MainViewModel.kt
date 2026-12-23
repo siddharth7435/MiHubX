@@ -26,6 +26,7 @@ import com.mihubx.app.data.toProviderRecord
 import com.mihubx.protocol.AddonSubtitle
 import com.mihubx.protocol.ManifestParseResult
 import com.mihubx.protocol.ManifestParser
+import com.mihubx.protocol.StreamAdvisoryRank
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,9 +44,12 @@ import java.security.MessageDigest
 
 private data class AddonCatalogSearch(val items: List<MediaRef>, val hasMore: Boolean, val catalogCount: Int)
 private data class PlayBestPlan(val video: StreamChoice, val audio: StreamChoice? = null)
+private data class RankedPlayBestChoice(val choice: StreamChoice, val rank: StreamAdvisoryRank, val direct: Boolean)
+private data class RankedPlayBestPair(val video: RankedPlayBestChoice, val audio: RankedPlayBestChoice)
 
 private const val MAX_PLAY_BEST_START_ATTEMPTS = 8
 private const val MAX_PLAY_BEST_PAIR_HEADSTART = 3
+private const val MAX_PLAY_BEST_PAIR_CANDIDATES = 24
 
 sealed class MainTab(val label: String, val icon: String) {
     data object Home : MainTab("Home", "⌂")
@@ -686,65 +690,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(playerUrl = null, playerStream = null, playerAudioStream = null, playerAudioUrl = null, playerSubtitles = emptyList()) }
         }
         val previouslyFailedKeys = state.failedSourceKeys
-        val candidates = state.details?.streams.orEmpty().filter(StreamChoice::isPlayable)
-            .distinctBy { it.sourceIdentity() }
-            .sortedWith(
-                compareBy<StreamChoice> { it.sourceKey in previouslyFailedKeys }
-                    .thenByDescending { it.advisoryRank }
-                    .thenByDescending { it.playableUrl != null },
-            )
-        if (candidates.isEmpty()) {
-            playBestResumePositionMs = null
-            _state.update { it.copy(toast = "No playable source is available. Refresh sources or inspect filtered results.") }
-            return
-        }
+        val streamChoices = state.details?.streams.orEmpty()
         val requestId = ++playbackRequestId
-        playBestScannedCount = candidates.size
-        playBestAttemptsStarted = 0
         _state.update {
             it.copy(
                 playbackStarting = true,
-                playbackStatus = "Ranking all ${candidates.size} playable sources and matching audio options…",
+                playbackStatus = "Preparing source ranking…",
                 playbackProgress = null,
                 toast = null,
             )
         }
         playBestScanJob = viewModelScope.launch {
+            // Provider results can be numerous, and URL validation/rank extraction are not UI work.
+            val candidates = withContext(Dispatchers.IO) {
+                streamChoices.asSequence()
+                    .filter(StreamChoice::isPlayable)
+                    .distinctBy { it.sourceIdentity() }
+                    .map { choice -> RankedPlayBestChoice(choice, choice.advisoryRank, choice.playableUrl != null) }
+                    .sortedWith(
+                        compareBy<RankedPlayBestChoice> { it.choice.sourceKey in previouslyFailedKeys }
+                            .thenByDescending { it.rank }
+                            .thenByDescending { it.direct },
+                    )
+                    .toList()
+            }
+            if (requestId != playbackRequestId) return@launch
+            playBestScannedCount = candidates.size
+            if (candidates.isEmpty()) {
+                playBestResumePositionMs = null
+                playBestScanJob = null
+                _state.update {
+                    it.copy(
+                        playbackStarting = false,
+                        playbackStatus = null,
+                        playbackProgress = null,
+                        toast = "No playable source is available. Refresh sources or inspect filtered results.",
+                    )
+                }
+                return@launch
+            }
+            _state.update { it.copy(playbackStatus = "Ranking ${candidates.size} playable sources…") }
             val plans = withContext(Dispatchers.IO) {
                 // A Hindi-labelled torrent is still a valid video candidate. Keep language
                 // preference on the separate audio input rather than excluding that video.
-                val videoCandidates = candidates.filter { it.advisoryRank.resolution > 0 }
-                val audioCandidates = candidates.filter {
-                    it.advisoryRank.language > 0 || it.advisoryRank.resolution == 0
-                }
+                // Pair planning only ever gets eight startup attempts, so cap each ranked side
+                // before forming combinations instead of materializing a potentially huge N² list.
+                val videoCandidates = candidates.asSequence()
+                    .filter { it.rank.resolution > 0 }
+                    .take(MAX_PLAY_BEST_PAIR_CANDIDATES)
+                    .toList()
+                val audioCandidates = candidates.asSequence()
+                    .filter { it.rank.language > 0 || it.rank.resolution == 0 }
+                    .take(MAX_PLAY_BEST_PAIR_CANDIDATES)
+                    .toList()
                 val pairs = videoCandidates.flatMap { video -> audioCandidates.mapNotNull { audio ->
-                    val torrentCount = listOf(video, audio).count { it.playableUrl == null && it.torrentPlayable }
-                    if (video.sourceIdentity() == audio.sourceIdentity() || video.type != audio.type || video.mediaId != audio.mediaId ||
-                        video.advisoryRank.resolution <= audio.advisoryRank.resolution || torrentCount > 1
-                    ) null else PlayBestPlan(video, audio)
-                } }.distinctBy { "${it.video.sourceIdentity()}|${it.audio?.sourceIdentity()}" }.sortedWith(
-                    compareBy<PlayBestPlan> { listOfNotNull(it.video, it.audio).count { source -> source.sourceKey in previouslyFailedKeys } }
-                        .thenBy { listOfNotNull(it.video, it.audio).count { source -> source.playableUrl == null && source.torrentPlayable } }
-                        .thenByDescending { it.video.advisoryRank.resolution }
-                        .thenByDescending { it.audio?.advisoryRank?.language ?: 0 }
-                        .thenByDescending { it.audio?.advisoryRank?.audio ?: 0 }
-                        .thenByDescending { it.video.advisoryRank.provider }
-                        .thenByDescending { it.video.advisoryRank.language },
-                )
-                val rankedSingles = candidates.sortedWith(
-                    compareBy<StreamChoice> { it.sourceKey in previouslyFailedKeys }
-                        .thenByDescending { it.advisoryRank }
-                        .thenByDescending { it.playableUrl != null },
-                )
-                // Keep torrent startup bounded while retaining every direct source as a fallback.
-                val allowedTorrentIds = rankedSingles.asSequence()
-                    .filter { it.playableUrl == null && it.torrentPlayable }
+                    val videoChoice = video.choice
+                    val audioChoice = audio.choice
+                    val torrentCount = listOf(video, audio).count { !it.direct && it.choice.torrentPlayable }
+                    if (videoChoice.sourceIdentity() == audioChoice.sourceIdentity() || videoChoice.type != audioChoice.type || videoChoice.mediaId != audioChoice.mediaId ||
+                        video.rank.resolution <= audio.rank.resolution || torrentCount > 1
+                    ) null else RankedPlayBestPair(video, audio)
+                } }.distinctBy { "${it.video.choice.sourceIdentity()}|${it.audio.choice.sourceIdentity()}" }.sortedWith(
+                    compareBy<RankedPlayBestPair> { listOf(it.video.choice, it.audio.choice).count { source -> source.sourceKey in previouslyFailedKeys } }
+                        .thenBy { listOf(it.video, it.audio).count { source -> !source.direct && source.choice.torrentPlayable } }
+                        .thenByDescending { it.video.rank.resolution }
+                        .thenByDescending { it.audio.rank.language }
+                        .thenByDescending { it.audio.rank.audio }
+                        .thenByDescending { it.video.rank.provider }
+                        .thenByDescending { it.video.rank.language },
+                ).map { PlayBestPlan(it.video.choice, it.audio.choice) }
+                // Keep torrent startup bounded while retaining direct sources as fallbacks.
+                val allowedTorrentIds = candidates.asSequence()
+                    .filter { !it.direct && it.choice.torrentPlayable }
                     .take(2)
-                    .map { it.sourceIdentity() }
+                    .map { it.choice.sourceIdentity() }
                     .toSet()
-                val singles = rankedSingles.filter {
-                    it.playableUrl != null || it.sourceIdentity() in allowedTorrentIds
-                }.map { PlayBestPlan(it) }
+                val singles = candidates.asSequence()
+                    .filter { it.direct || it.choice.sourceIdentity() in allowedTorrentIds }
+                    .map { PlayBestPlan(it.choice) }
+                    .toList()
                 pairs.take(MAX_PLAY_BEST_PAIR_HEADSTART) + singles + pairs.drop(MAX_PLAY_BEST_PAIR_HEADSTART)
             }
             withContext(Dispatchers.Main.immediate) {
