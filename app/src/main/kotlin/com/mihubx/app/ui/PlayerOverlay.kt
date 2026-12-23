@@ -40,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward30
@@ -62,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -105,6 +107,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -124,6 +127,8 @@ private val PlayerRed = Color(0xFFE50914)
 @Composable
 fun PlayerOverlay(
     url: String,
+    audioUrl: String? = null,
+    audioStream: StreamChoice? = null,
     title: String,
     posterUrl: String?,
     overview: String?,
@@ -136,18 +141,38 @@ fun PlayerOverlay(
     currentStream: StreamChoice?,
     failedSourceKeys: Set<String>,
     onSourceReady: (StreamChoice, seekable: Boolean, hasVideoTrack: Boolean) -> Unit,
-    onSourceFailed: (StreamChoice) -> Unit,
+    onCombinedReady: (video: StreamChoice, audio: StreamChoice, seekable: Boolean, hasVideoTrack: Boolean, hasAudioTrack: Boolean, hasRequestedAudio: Boolean) -> Boolean,
+    onSourceFailed: (video: StreamChoice, audio: StreamChoice?) -> Unit,
     onMakeSeekable: (StreamChoice) -> Unit,
     onClose: () -> Unit,
     onNextEpisode: () -> Unit,
     onSelectStream: (StreamChoice, resumePositionMs: Long) -> Unit,
+    onCombineStreams: (video: StreamChoice, audio: StreamChoice, resumePositionMs: Long) -> Unit,
     onProgress: (progressId: String, positionMs: Long, durationMs: Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val activity = remember(context) { context.findActivity() }
+    var playbackBrightness by remember(activity) {
+        mutableFloatStateOf(activity?.window?.attributes?.screenBrightness ?: -1f)
+    }
+    fun setPlaybackBrightness(value: Float) {
+        val window = activity?.window ?: return
+        val attributes = window.attributes
+        attributes.screenBrightness = value.coerceIn(0f, 1f)
+        window.attributes = attributes
+        playbackBrightness = attributes.screenBrightness
+    }
+    fun resetPlaybackBrightness() {
+        val window = activity?.window ?: return
+        val attributes = window.attributes
+        attributes.screenBrightness = -1f
+        window.attributes = attributes
+        playbackBrightness = -1f
+    }
     DisposableEffect(activity) {
+        val originalBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
         val decor = activity?.window?.decorView
         val previousFlags = decor?.systemUiVisibility
         if (decor != null && previousFlags != null) {
@@ -160,11 +185,19 @@ fun PlayerOverlay(
                 @Suppress("DEPRECATION")
                 decor.systemUiVisibility = previousFlags
             }
+            activity?.window?.let { window ->
+                val attributes = window.attributes
+                attributes.screenBrightness = originalBrightness
+                window.attributes = attributes
+            }
         }
     }
     val prefs = remember(context) { context.getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE) }
-    val playbackKey = remember(progressId, url, title) { hashKey(progressId.ifBlank { "$title|$url" }) }
-    val savedPosition = remember(playbackKey, url, resumePositionMs) {
+    val playbackKey = remember(progressId, url, audioUrl, title) {
+        val base = progressId.ifBlank { "$title|$url" }
+        hashKey(if (audioUrl == null) base else "$base|video=$url|audio=$audioUrl")
+    }
+    val savedPosition = remember(playbackKey, url, audioUrl, resumePositionMs) {
         resumePositionMs?.coerceAtLeast(0L) ?: prefs.getLong("position_$playbackKey", 0L)
     }
     val delayUs = remember(playbackKey) { AtomicLong(prefs.getLong("subtitle_delay_$playbackKey", 0L)) }
@@ -177,7 +210,7 @@ fun PlayerOverlay(
         val heapClassMb = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.memoryClass ?: 256
         (heapClassMb.toLong() * 1024L * 1024L * 20L / 100L).coerceIn(24L * 1024L * 1024L, 96L * 1024L * 1024L).toInt()
     }
-    val isTorrentStream = currentStream?.torrentPlayable == true
+    val isTorrentStream = currentStream?.torrentPlayable == true || audioStream?.torrentPlayable == true
     val loadControl = remember(targetBufferBytes, isTorrentStream) {
         // Torrent swarms are bursty: build about 90 seconds of runway before rebuffering,
         // with a 3-minute ceiling and a heap-aware byte cap to avoid runaway TV memory use.
@@ -199,7 +232,7 @@ fun PlayerOverlay(
             .setAllowCrossProtocolRedirects(false)
         DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
     }
-    val player = remember(context, url) {
+    val player = remember(context, url, audioUrl) {
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -239,9 +272,9 @@ fun PlayerOverlay(
     var duration by remember(player) { mutableStateOf(0L) }
     var seekable by remember(player) { mutableStateOf(player.isCurrentMediaItemSeekable) }
     var error by remember { mutableStateOf<String?>(null) }
-    var sourceChecked by remember(url) { mutableStateOf(false) }
-    var sourceFailureReported by remember(url) { mutableStateOf(false) }
-    var seekMessage by remember(url) { mutableStateOf<String?>(null) }
+    var sourceChecked by remember(url, audioUrl) { mutableStateOf(false) }
+    var sourceFailureReported by remember(url, audioUrl) { mutableStateOf(false) }
+    var seekMessage by remember(url, audioUrl) { mutableStateOf<String?>(null) }
     var panel by remember { mutableStateOf<String?>(null) }
     var controls by remember { mutableStateOf(true) }
     var playerControlFocused by remember { mutableStateOf(false) }
@@ -250,6 +283,7 @@ fun PlayerOverlay(
     val playFocusRequester = remember { FocusRequester() }
     val infoFocusRequester = remember { FocusRequester() }
     val audioFocusRequester = remember { FocusRequester() }
+    val pictureFocusRequester = remember { FocusRequester() }
     val subtitleFocusRequester = remember { FocusRequester() }
     val streamFocusRequester = remember { FocusRequester() }
     val syncFocusRequester = remember { FocusRequester() }
@@ -276,7 +310,7 @@ fun PlayerOverlay(
         }
     }
 
-    DisposableEffect(player, playbackKey, currentStream) {
+    DisposableEffect(player, playbackKey, currentStream, audioStream) {
         var resumeApplied = savedPosition <= 10_000L
         var languageOverrideApplied = false
         val listener = object : Player.Listener {
@@ -308,10 +342,26 @@ fun PlayerOverlay(
                 playbackState = state
                 if (state == Player.STATE_READY && !sourceChecked) {
                     sourceChecked = true
-                    val hasVideoTrack = player.currentTracks.groups.any { group ->
+                    val currentTracks = player.currentTracks.groups
+                    val hasVideoTrack = currentTracks.any { group ->
                         group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any(group::isTrackSelected)
                     }
-                    currentStream?.let { onSourceReady(it, player.isCurrentMediaItemSeekable, hasVideoTrack) }
+                    val selectedAudio = currentTracks.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { group ->
+                        (0 until group.length).filter(group::isTrackSelected).map { group.getTrackFormat(it).language }
+                    }
+                    val hasAudioTrack = selectedAudio.isNotEmpty()
+                    val desiredAudioLanguage = when (audioStream?.advisoryRank?.language) { 3 -> "hi"; 2 -> "en"; else -> null }
+                    val hasRequestedAudio = desiredAudioLanguage == null || selectedAudio.any {
+                        normalizeAudioLanguageTag(it) == desiredAudioLanguage
+                    }
+                    currentStream?.let { choice ->
+                        onSourceReady(choice, player.isCurrentMediaItemSeekable, hasVideoTrack)
+                        audioStream?.let { audioChoice ->
+                            if (!onCombinedReady(choice, audioChoice, player.isCurrentMediaItemSeekable, hasVideoTrack, hasAudioTrack, hasRequestedAudio)) {
+                                player.pause()
+                            }
+                        }
+                    }
                 }
                 if (state == Player.STATE_READY && !resumeApplied) {
                     if (player.isCurrentMediaItemSeekable) {
@@ -331,7 +381,7 @@ fun PlayerOverlay(
                 error = playerErrorMessage(exception)
                 if (!sourceFailureReported) {
                     sourceFailureReported = true
-                    currentStream?.let(onSourceFailed)
+                    currentStream?.let { onSourceFailed(it, audioStream) }
                 }
             }
         }
@@ -354,10 +404,18 @@ fun PlayerOverlay(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(player, url, subtitleConfigs) {
-        val item = MediaItem.Builder().setUri(url).setSubtitleConfigurations(subtitleConfigs)
+    LaunchedEffect(player, url, audioUrl, subtitleConfigs) {
+        val videoItem = MediaItem.Builder().setUri(url).setSubtitleConfigurations(subtitleConfigs)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build()
-        player.setMediaItem(item)
+        if (audioUrl != null) {
+            val videoSource = createMediaSourceFactory(context, currentStream).createMediaSource(videoItem)
+            val audioSource = createMediaSourceFactory(context, audioStream).createMediaSource(MediaItem.fromUri(audioUrl))
+            // One ExoPlayer timeline/clock drives both sources. Media3 rejects incompatible
+            // period timelines instead of silently switching to a different source.
+            player.setMediaSource(MergingMediaSource(true, videoSource, audioSource))
+        } else {
+            player.setMediaItem(videoItem)
+        }
         player.prepare()
         player.playWhenReady = true
     }
@@ -489,8 +547,9 @@ fun PlayerOverlay(
                     Text("PAUSED", color = PlayerGold, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                     Spacer(Modifier.height(4.dp))
                     Text(title, color = Color.White, fontSize = if (compact) 13.sp else 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    val audioLabel = when (currentStream?.advisoryRank?.audio) { 5 -> "Atmos"; 4 -> "7.1"; 3 -> "5.1"; 2 -> "Stereo"; else -> null }
-                    val languageLabel = when (currentStream?.advisoryRank?.language) { 3 -> "Hindi"; 2 -> "English"; else -> null }
+                    val reportedAudio = audioStream ?: currentStream
+                    val audioLabel = when (reportedAudio?.advisoryRank?.audio) { 5 -> "Atmos"; 4 -> "7.1"; 3 -> "5.1"; 2 -> "Stereo"; else -> null }
+                    val languageLabel = when (reportedAudio?.advisoryRank?.language) { 3 -> "Hindi"; 2 -> "English"; else -> null }
                     val reportedHeight = selectedVideo?.height ?: currentStream?.advisoryRank?.resolution?.let(::advertisedHeight) ?: 0
                     val qualityLabel = when {
                         reportedHeight >= 2160 -> "4K UHD"
@@ -535,7 +594,7 @@ fun PlayerOverlay(
                     PlayerIconControl(Icons.Filled.ArrowBack, "BACK", onClose, onFocused = { playerControlFocused = it })
                     Spacer(Modifier.width(20.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("NOW PLAYING", color = PlayerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                        Text(if (audioUrl != null) "COMBINED PLAYBACK" else "NOW PLAYING", color = PlayerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                         Spacer(Modifier.height(4.dp))
                         Text(title, color = Color.White, fontSize = if (compact) 17.sp else 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (savedPosition > 10_000L && position < 5_000L) {
@@ -620,11 +679,17 @@ fun PlayerOverlay(
                             onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(audioFocusRequester),
                         )
                         PlayerIconControl(
+                            Icons.Filled.Brightness6, "PICTURE",
+                            onClick = { panelReturnRequester = pictureFocusRequester; panel = "picture" },
+                            onFocused = { playerControlFocused = it },
+                            modifier = Modifier.focusRequester(pictureFocusRequester),
+                        )
+                        PlayerIconControl(
                             Icons.Filled.ClosedCaption, "SUBTITLES",
                             onClick = { panelReturnRequester = subtitleFocusRequester; panel = "text" },
                             onFocused = { playerControlFocused = it }, modifier = Modifier.focusRequester(subtitleFocusRequester),
                         )
-                        if (!seekable && currentStream?.playableUrl != null) {
+                        if (!seekable && audioUrl == null && currentStream?.playableUrl != null) {
                             PlayerIconControl(
                                 Icons.Filled.Download, "MAKE SEEKABLE",
                                 onClick = { player.pause(); onMakeSeekable(currentStream) },
@@ -661,7 +726,11 @@ fun PlayerOverlay(
             PlayerOptionsPanel(
                 panel = selectedPanel, tracks = tracks, player = player, prefs = prefs, delayUs = delayUs,
                 playbackKey = playbackKey, streamChoices = streamChoices, currentSourceKey = currentStream?.sourceKey,
-                failedSourceKeys = failedSourceKeys, onSelectStream = onSelectStream, onClose = { panel = null }, panelFocusRequester = panelFocusRequester,
+                currentAudioStream = audioStream, failedSourceKeys = failedSourceKeys, onSelectStream = onSelectStream,
+                brightness = playbackBrightness, onBrightnessChange = ::setPlaybackBrightness,
+                onResetBrightness = ::resetPlaybackBrightness,
+                onCombineStreams = { videoChoice, audioChoice -> onCombineStreams(videoChoice, audioChoice, player.currentPosition.coerceAtLeast(0L)); panel = null },
+                onClose = { panel = null }, panelFocusRequester = panelFocusRequester,
                 modifier = Modifier.align(Alignment.Center).fillMaxWidth(if (compact) .92f else .60f),
             )
         }
@@ -713,8 +782,10 @@ private fun PlayerIconControl(
 @Composable
 private fun PlayerOptionsPanel(
     panel: String, tracks: Tracks, player: ExoPlayer, prefs: SharedPreferences, delayUs: AtomicLong,
-    playbackKey: String, streamChoices: List<StreamChoice>, currentSourceKey: String?,
-    failedSourceKeys: Set<String>, onSelectStream: (StreamChoice, resumePositionMs: Long) -> Unit,
+    playbackKey: String, streamChoices: List<StreamChoice>, currentSourceKey: String?, currentAudioStream: StreamChoice?,
+    failedSourceKeys: Set<String>, brightness: Float, onBrightnessChange: (Float) -> Unit, onResetBrightness: () -> Unit,
+    onSelectStream: (StreamChoice, resumePositionMs: Long) -> Unit,
+    onCombineStreams: (video: StreamChoice, audio: StreamChoice) -> Unit,
     onClose: () -> Unit, panelFocusRequester: FocusRequester, modifier: Modifier,
 ) {
     val type = when (panel) { "audio" -> C.TRACK_TYPE_AUDIO; "text" -> C.TRACK_TYPE_TEXT; else -> C.TRACK_TYPE_UNKNOWN }
@@ -722,7 +793,7 @@ private fun PlayerOptionsPanel(
     val panelMaxHeight = (LocalConfiguration.current.screenHeightDp - 48).coerceAtLeast(220).dp
     Column(modifier.heightIn(max = panelMaxHeight).focusGroup().background(PlayerPanel, RoundedCornerShape(18.dp)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(when (panel) { "audio" -> "AUDIO & LANGUAGE"; "text" -> "SUBTITLES"; "streams" -> "CHANGE STREAM"; "sync" -> "SUBTITLE SYNC"; else -> "PLAYBACK DETAILS" }, color = PlayerRed, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            Text(when (panel) { "audio" -> "AUDIO & LANGUAGE"; "text" -> "SUBTITLES"; "streams" -> "CHANGE STREAM"; "sync" -> "SUBTITLE SYNC"; "picture" -> "PICTURE"; else -> "PLAYBACK DETAILS" }, color = PlayerRed, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Spacer(Modifier.weight(1f)); PlayerIconControl(
                 Icons.Filled.Close, "CLOSE", onClick = onClose,
                 modifier = Modifier.focusRequester(panelFocusRequester),
@@ -730,6 +801,28 @@ private fun PlayerOptionsPanel(
         }
         Spacer(Modifier.height(8.dp))
         when (panel) {
+            "picture" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    if (brightness < 0f) "DEVICE DEFAULT" else "${(brightness * 100f).toInt()}%",
+                    color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                )
+                Slider(
+                    value = if (brightness < 0f) 0.7f else brightness.coerceIn(0.1f, 1f),
+                    onValueChange = onBrightnessChange,
+                    valueRange = 0.1f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = PlayerRed,
+                        inactiveTrackColor = Color.White.copy(alpha = .32f),
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                )
+                Text(
+                    "Raises or lowers display brightness only while the player is open. Your device brightness is restored when playback closes.",
+                    color = Color.White.copy(alpha = .72f), fontSize = 10.sp, lineHeight = 14.sp,
+                )
+                TrackOptionRow("USE DEVICE BRIGHTNESS", brightness < 0f, onClick = onResetBrightness)
+            }
             "audio", "text" -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (panel == "audio") Text("Hindi is preferred when present; choose an available English/original track below. Atmos depends on the actual track and device output support.", color = Color.White.copy(alpha = .72f), fontSize = 10.sp, lineHeight = 14.sp)
                 if (panel == "text") TrackOptionRow("Off", false) {
@@ -755,11 +848,13 @@ private fun PlayerOptionsPanel(
             "streams" -> PlayerStreamSelector(
                 streams = streamChoices,
                 currentSourceKey = currentSourceKey,
+                currentAudioStream = currentAudioStream,
                 unavailableSourceKeys = failedSourceKeys,
                 onSelect = { choice ->
                     onSelectStream(choice, player.currentPosition.coerceAtLeast(0L))
                     onClose()
                 },
+                onCombine = onCombineStreams,
                 modifier = Modifier.fillMaxWidth(),
             )
             "sync" -> {
@@ -871,6 +966,24 @@ private fun formatInfo(format: Format): String {
         format.codecs?.contains("atmos", ignoreCase = true) == true || format.sampleMimeType == "audio/eac3-joc"
     ) "Atmos explicitly reported" else null
     return listOfNotNull(resolution, hdr, audio, atmos, format.sampleMimeType?.let { "sample $it" }, format.codecs?.let { "codec $it" }, format.containerMimeType?.let { "container $it" }, format.averageBitrate.takeIf { it > 0 }?.let { "${it / 1000} kb/s" }).joinToString(" · ").ifBlank { "No detailed format information reported" }
+}
+
+private fun createMediaSourceFactory(context: Context, choice: StreamChoice?): DefaultMediaSourceFactory {
+    val headers = runCatching {
+        val hints = choice?.stream?.behaviorHints
+        val json = hints?.getAsJsonObject("proxyHeaders") ?: hints?.getAsJsonObject("requestHeaders")
+        json?.entrySet()?.mapNotNull { (name, value) ->
+            val key = name.trim()
+            if (key.isBlank() || key.equals("host", true) || key.equals("content-length", true) || key.equals("connection", true)) return@mapNotNull null
+            runCatching { value.asString }.getOrNull()?.takeIf { it.length <= 4_096 }?.let { key to it }
+        }?.toMap().orEmpty()
+    }.getOrDefault(emptyMap())
+    val http = DefaultHttpDataSource.Factory()
+        .setConnectTimeoutMs(20_000)
+        .setReadTimeoutMs(60_000)
+        .setAllowCrossProtocolRedirects(false)
+        .setDefaultRequestProperties(headers)
+    return DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
 }
 
 private fun advertisedHeight(rank: Int): Int = when (rank) { 6 -> 2160; 5 -> 1440; 4 -> 1080; 3 -> 720; 2 -> 480; else -> 0 }

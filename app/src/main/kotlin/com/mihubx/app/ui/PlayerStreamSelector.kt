@@ -40,8 +40,10 @@ private val SelectorAccent = Color(0xFFC89B5D)
 fun PlayerStreamSelector(
     streams: List<StreamChoice>,
     currentSourceKey: String?,
+    currentAudioStream: StreamChoice?,
     unavailableSourceKeys: Set<String>,
     onSelect: (StreamChoice) -> Unit,
+    onCombine: (video: StreamChoice, audio: StreamChoice) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listKey = remember(streams) { streams.joinToString("|") { it.sourceKey } }
@@ -57,13 +59,40 @@ fun PlayerStreamSelector(
     var selectedQuality by remember(listKey, currentSourceKey) {
         mutableStateOf(best?.let(::sourceQuality) ?: qualities.firstOrNull().orEmpty())
     }
-    var selectedLanguage by remember(listKey, currentSourceKey) {
-        mutableStateOf(best?.let { sourceLanguages(it).firstOrNull() } ?: languages.firstOrNull().orEmpty())
+    var selectedLanguage by remember(listKey, currentSourceKey, currentAudioStream?.sourceKey) {
+        mutableStateOf(currentAudioStream?.let { sourceLanguages(it).firstOrNull() }
+            ?: best?.let { sourceLanguages(it).firstOrNull() } ?: languages.firstOrNull().orEmpty())
     }
 
     val matched = candidates.filter { choice ->
         sourceQuality(choice) == selectedQuality && selectedLanguage in sourceLanguages(choice)
     }.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
+    val currentPairMatches = current != null && currentAudioStream != null &&
+        sourceQuality(current) == selectedQuality && selectedLanguage in sourceLanguages(currentAudioStream)
+    fun playSelected(quality: String = selectedQuality, language: String = selectedLanguage) {
+        val single = candidates.filter { sourceQuality(it) == quality && language in sourceLanguages(it) }
+            .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
+        if (single != null) {
+            onSelect(single)
+            return
+        }
+        val video = candidates.filter { sourceQuality(it) == quality && it.advisoryRank.resolution > 0 }
+            .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.resolution }.thenBy { it.advisoryRank.audio })
+        val audio = candidates.filter { language in sourceLanguages(it) }
+            .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.audio }.thenBy { it.advisoryRank.provider })
+        if (video != null && audio != null && video.sourceKey != audio.sourceKey) onCombine(video, audio)
+    }
+    val bestVideo = candidates.filter { it.advisoryRank.resolution > 0 }
+        .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.resolution }.thenBy { it.advisoryRank.audio })
+    val bestHindi = candidates.filter { "Hindi" in sourceLanguages(it) }
+        .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.audio }.thenBy { it.advisoryRank.provider })
+    fun combineSelected() {
+        val video = candidates.filter { sourceQuality(it) == selectedQuality && it.advisoryRank.resolution > 0 }
+            .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.resolution }.thenBy { it.advisoryRank.audio })
+        val audio = candidates.filter { selectedLanguage in sourceLanguages(it) && it.sourceKey != video?.sourceKey }
+            .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.audio }.thenBy { it.advisoryRank.provider })
+        if (video != null && audio != null) onCombine(video, audio)
+    }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (hiddenCount > 0) {
@@ -76,33 +105,38 @@ fun PlayerStreamSelector(
         } else {
             SelectorOptionRow("VIDEO QUALITY", qualities, selectedQuality) { value ->
                 selectedQuality = value
-                candidates.filter { sourceQuality(it) == value && selectedLanguage in sourceLanguages(it) }
-                    .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })?.let(onSelect)
+                playSelected(quality = value)
             }
             SelectorOptionRow("AUDIO LANGUAGE", languages, selectedLanguage) { value ->
                 selectedLanguage = value
-                candidates.filter { sourceQuality(it) == selectedQuality && value in sourceLanguages(it) }
-                    .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })?.let(onSelect)
+                playSelected(language = value)
             }
-            if (matched != null) {
+            if (matched != null || currentPairMatches) {
+                val video = if (currentPairMatches) checkNotNull(current) else checkNotNull(matched)
+                val audio = if (currentPairMatches) checkNotNull(currentAudioStream) else checkNotNull(matched)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("SELECTED", color = SelectorMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = .8.sp)
-                    Text(sourceQuality(matched), color = SelectorText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                    sourceLanguages(matched).forEach { SelectorBadge(it) }
-                    SelectorBadge(sourceAudio(matched))
-                    sourceHdr(matched)?.let { SelectorBadge(it) }
+                    Text(if (currentPairMatches && currentAudioStream != null) "PLAYING PAIR" else "SELECTED", color = SelectorMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = .8.sp)
+                    Text(sourceQuality(video), color = SelectorText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    sourceLanguages(audio).forEach { SelectorBadge(it) }
+                    SelectorBadge(sourceAudio(audio))
+                    sourceHdr(video)?.let { SelectorBadge(it) }
                 }
             } else {
                 Text("No ${selectedLanguage.ifBlank { "language" }} source is available at ${selectedQuality.ifBlank { "this quality" }}. Choose another option.", color = Color(0xFFE8B6A9), fontSize = 11.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Choose quality and audio language separately; a matching source switches only when you choose it.", color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                Text("Quality and language are independent. A matching pair uses one shared Media3 clock; both sources can still rebuffer.", color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                SelectorPill("COMBINE", selected = false, onClick = ::combineSelected)
                 SelectorPill("PLAY BEST", selected = false) {
-                    candidates.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })?.let(onSelect)
+                    val singleBest = candidates.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
+                    if (bestVideo != null && bestHindi != null && bestVideo.sourceKey != bestHindi.sourceKey &&
+                        bestVideo.advisoryRank.language != 3 && bestVideo.advisoryRank.resolution > bestHindi.advisoryRank.resolution) {
+                        onCombine(bestVideo, bestHindi)
+                    } else singleBest?.let(onSelect)
                 }
             }
         }
-        Text("Direct URLs are checked for reachability. Torrent availability varies with the swarm and is checked when played.", color = SelectorMuted.copy(alpha = .78f), fontSize = 9.sp, lineHeight = 13.sp)
+        Text("Combining requires range-seekable inputs and compatible timelines. At most one torrent can be paired with a direct source. Different edits can still desync or rebuffer.", color = SelectorMuted.copy(alpha = .78f), fontSize = 9.sp, lineHeight = 13.sp)
     }
 }
 

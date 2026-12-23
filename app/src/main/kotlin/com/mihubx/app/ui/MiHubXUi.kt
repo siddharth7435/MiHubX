@@ -135,6 +135,8 @@ fun MiHubXUi(viewModel: MainViewModel) {
         when {
             state.playerUrl != null -> PlayerOverlay(
                 url = state.playerUrl!!,
+                audioUrl = state.playerAudioUrl,
+                audioStream = state.playerAudioStream,
                 title = state.playerTitle,
                 posterUrl = state.details?.item?.posterUrl,
                 overview = state.details?.item?.overview,
@@ -147,11 +149,13 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 currentStream = state.playerStream,
                 failedSourceKeys = state.failedSourceKeys,
                 onSourceReady = viewModel::onStreamReady,
+                onCombinedReady = viewModel::onCombinedReady,
                 onSourceFailed = viewModel::onStreamFailed,
                 onMakeSeekable = viewModel::makeSourceSeekable,
                 onClose = viewModel::closePlayer,
                 onNextEpisode = viewModel::playNextEpisode,
                 onSelectStream = { choice, resumeMs -> viewModel.play(choice, resumeMs) },
+                onCombineStreams = { videoChoice, audioChoice, resumeMs -> viewModel.playCombined(videoChoice, audioChoice, resumeMs) },
                 onProgress = viewModel::recordPlaybackProgress,
                 modifier = Modifier.fillMaxSize(),
             )

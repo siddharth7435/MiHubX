@@ -27,6 +27,14 @@ internal object StreamHealthChecker {
         return false
     }
 
+    /** A strict 206 response is required before independent sources can be combined. */
+    fun supportsByteRanges(choice: StreamChoice): Boolean {
+        val url = choice.playableUrl ?: return false
+        val path = url.substringBefore('?').lowercase()
+        if (path.endsWith(".m3u8") || path.endsWith(".mpd")) return false
+        return requestCode(choice, url, "GET", range = true) == 206
+    }
+
     private fun requestCode(choice: StreamChoice, url: String, method: String, range: Boolean): Int? = try {
         val builder = Request.Builder().url(url).method(method, null)
             .header("Accept-Encoding", "identity")

@@ -24,6 +24,8 @@ data class ContinueWatchingEntry(
     val lastSourceProviderKey: String? = null,
     val lastSourceFingerprint: String? = null,
     val lastSourceQualityKey: String? = null,
+    val lastAudioSourceProviderKey: String? = null,
+    val lastAudioSourceFingerprint: String? = null,
 ) {
     fun toMediaRef() = MediaRef(
         key = "${mediaType}:${tmdbId ?: imdbId ?: progressId}",
