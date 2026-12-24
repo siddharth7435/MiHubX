@@ -777,7 +777,7 @@ fun PlayerOverlay(
             PlayerOptionsPanel(
                 panel = selectedPanel, tracks = tracks, player = player, prefs = prefs, delayUs = delayUs,
                 playbackKey = playbackKey, streamChoices = streamChoices, currentSourceKey = currentStream?.sourceKey,
-                currentAudioStream = audioStream, failedSourceKeys = failedSourceKeys, onSelectStream = onSelectStream,
+                currentAudioStream = audioStream, sourceTrackScans = sourceTrackScans, failedSourceKeys = failedSourceKeys, onSelectStream = onSelectStream,
                 brightness = playbackBrightness, onBrightnessChange = ::setPlaybackBrightness,
                 onResetBrightness = ::resetPlaybackBrightness,
                 onCombineStreams = { videoChoice, audioChoice -> onCombineStreams(videoChoice, audioChoice, player.currentPosition.coerceAtLeast(0L)); panel = null },
@@ -835,7 +835,7 @@ private fun PlayerIconControl(
 private fun PlayerOptionsPanel(
     panel: String, tracks: Tracks, player: ExoPlayer, prefs: SharedPreferences, delayUs: AtomicLong,
     playbackKey: String, streamChoices: List<StreamChoice>, currentSourceKey: String?, currentAudioStream: StreamChoice?,
-    failedSourceKeys: Set<String>, brightness: Float, onBrightnessChange: (Float) -> Unit, onResetBrightness: () -> Unit,
+    sourceTrackScans: Map<String, SourceTrackScan>, failedSourceKeys: Set<String>, brightness: Float, onBrightnessChange: (Float) -> Unit, onResetBrightness: () -> Unit,
     onSelectStream: (StreamChoice, resumePositionMs: Long) -> Unit,
     onCombineStreams: (video: StreamChoice, audio: StreamChoice) -> Unit,
     onPlayBest: () -> Unit,
