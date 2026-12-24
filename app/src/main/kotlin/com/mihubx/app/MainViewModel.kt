@@ -46,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -64,10 +65,23 @@ private data class RankedPlayBestChoice(
 )
 private data class RankedPlayBestPair(val video: RankedPlayBestChoice, val audio: RankedPlayBestChoice)
 
+private fun resolutionPriority(candidate: RankedPlayBestChoice): Int {
+    val scan = candidate.measured
+    if (scan?.videoDecoded != true) return candidate.rank.resolution
+    return when {
+        scan.height >= 2160 -> 6
+        scan.height >= 1440 -> 5
+        scan.height >= 1080 -> 4
+        scan.height >= 720 -> 3
+        else -> 2
+    }
+}
+
 private const val DEFAULT_ADDON_RETRY_DELAY_MS = 12L * 60L * 60L * 1000L
 private const val MAX_PLAY_BEST_PAIR_HEADSTART = 3
 private const val MAX_PLAY_BEST_PAIR_CANDIDATES = 24
 private const val MAX_SIMULTANEOUS_SOURCE_PROBES = 4
+private val PRIORITY_SCAN_RESOLUTIONS = setOf(0, 4, 6)
 
 sealed class MainTab(val label: String, val icon: String) {
     data object Home : MainTab("Home", "⌂")
@@ -139,6 +153,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var providerCatalogJob: Job? = null
     private var defaultAddonSetupJob: Job? = null
     private var streamScanJob: Job? = null
+    private var sourceQualityScanJob: Job? = null
     private var searchRequestId = 0L
     private var browseRequestId = 0L
     private var detailsJob: Job? = null
@@ -586,6 +601,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingResumeEntry = continueEntry
         detailsJob?.cancel()
         streamScanJob?.cancel()
+        sourceQualityScanJob?.cancel()
+        sourceQualityScanJob = null
         val requestId = ++detailsRequestId
         episodeRequestId++
         streamRequestId++
@@ -695,12 +712,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!preserveFailures) failedPlaybackSources.clear()
         val requestId = ++streamRequestId
         streamScanJob?.cancel()
+        sourceQualityScanJob?.cancel()
+        sourceQualityScanJob = null
         _state.update { state ->
             state.copy(
                 details = state.details?.copy(
                     loading = true, error = null,
                     streams = if (preserveFailures) state.details?.streams.orEmpty() else emptyList(),
                     endpointChecks = if (preserveFailures) state.details?.endpointChecks.orEmpty() else emptyList(),
+                    sourceTrackScans = if (preserveFailures) state.details?.sourceTrackScans.orEmpty() else emptyMap(),
+                    sourceScanStatus = null,
                 ),
                 failedSourceKeys = if (preserveFailures) state.failedSourceKeys else emptySet(),
                 sourceFailureReasons = if (preserveFailures) state.sourceFailureReasons else emptyMap(),
@@ -839,6 +860,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ) }
             val viable = unique.filter(StreamChoice::isPlayable)
             val pendingResume = pendingResumeEntry
+            if (!autoPlay) startSourceQualityScan(item.key, season, episode, unique, requestId)
             if (pendingResume != null && pendingResume.progressId == "$protocolType:$id") {
                 pendingResumeEntry = null
                 val exactSource = viable.firstOrNull {
@@ -861,6 +883,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (nextChoice != null) play(nextChoice)
                 else _state.update { it.copy(toast = "No playable HTTP(S) or torrent stream was returned for the next episode.") }
             }
+        }
+    }
+
+    private fun startSourceQualityScan(
+        itemKey: String,
+        season: Int,
+        episode: Int,
+        streams: List<StreamChoice>,
+        streamRequest: Long,
+    ) {
+        sourceQualityScanJob?.cancel()
+        val candidates = streams.asSequence()
+            .filter { it.isPlayable && !it.isNativeEmbed && it.playableUrl != null }
+            .filter { it.advisoryRank.resolution in PRIORITY_SCAN_RESOLUTIONS }
+            .distinctBy { it.sourceIdentity() }
+            .toList()
+        if (candidates.isEmpty()) {
+            _state.update { state -> state.copy(details = state.details?.copy(sourceScanStatus = "No direct unlisted, 4K, or 1080p sources to scan.")) }
+            return
+        }
+        sourceQualityScanJob = viewModelScope.launch {
+            val semaphore = Semaphore(MAX_SIMULTANEOUS_SOURCE_PROBES)
+            while (streamRequest == streamRequestId) {
+                val current = _state.value.details
+                if (current?.item?.key != itemKey || current.selectedSeason != season || current.selectedEpisode != episode) break
+                if (_state.value.playerUrl != null || _state.value.playbackStarting) {
+                    delay(5_000L)
+                    continue
+                }
+                val completed = AtomicInteger(0)
+                _state.update { state -> state.copy(details = state.details?.copy(sourceScanStatus = "Scanning ${candidates.size} eligible direct sources · unlisted, 4K, and 1080p only · 4 at a time.")) }
+                supervisorScope {
+                    candidates.map { choice -> async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val sourceId = choice.sourceIdentity()
+                            val result = try {
+                                probeDirectSource(getApplication<Application>(), choice)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (result != null && streamRequest == streamRequestId) {
+                                measuredSourceTracks[sourceId] = result
+                                recentSourceProbeFailures.remove(sourceId)
+                                withContext(Dispatchers.Main.immediate) {
+                                    _state.update { state ->
+                                        if (streamRequest != streamRequestId) state else state.copy(details = state.details?.let { detail ->
+                                            detail.copy(sourceTrackScans = detail.sourceTrackScans + (choice.sourceKey to result))
+                                        })
+                                    }
+                                }
+                            } else if (streamRequest == streamRequestId) {
+                                recentSourceProbeFailures[sourceId] = System.currentTimeMillis()
+                            }
+                            val finished = completed.incrementAndGet()
+                            withContext(Dispatchers.Main.immediate) {
+                                _state.update { state ->
+                                    if (streamRequest != streamRequestId) state else state.copy(details = state.details?.copy(
+                                        sourceScanStatus = "Continuous scan · $finished/${candidates.size} eligible direct sources checked; next pass in 60 seconds."
+                                    ))
+                                }
+                            }
+                        }
+                    } }.awaitAll()
+                }
+                delay(60_000L)
+            }
+        }
+    }
+
+    private fun resumeSourceQualityScan() {
+        val detail = _state.value.details ?: return
+        if (detail.streams.isNotEmpty() && _state.value.playerUrl == null && !_state.value.playbackStarting) {
+            startSourceQualityScan(detail.item.key, detail.selectedSeason, detail.selectedEpisode, detail.streams, streamRequestId)
         }
     }
 
@@ -928,6 +1025,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startPlayBest(resetFailedHistory: Boolean) {
         clearPlayBestSession()
+        sourceQualityScanJob?.cancel()
+        sourceQualityScanJob = null
+        _state.update { state -> state.copy(details = state.details?.copy(sourceScanStatus = "Paused during Play Best preflight.")) }
         if (resetFailedHistory) failedPlaybackSources.clear()
         val state = _state.value
         playBestResumePositionMs = state.playerResumePositionMs
@@ -957,15 +1057,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (requestId != playbackRequestId) return@launch
             val directChoices = rawCandidates.filter { it.direct }
+            val priorityDirectChoices = directChoices.filter { it.choice.advisoryRank.resolution in PRIORITY_SCAN_RESOLUTIONS }
             val nowMs = System.currentTimeMillis()
-            val toProbe = directChoices.filter { candidate ->
+            val toProbe = priorityDirectChoices.filter { candidate ->
                 val key = candidate.choice.sourceIdentity()
                 measuredSourceTracks[key] == null && (nowMs - (recentSourceProbeFailures[key] ?: 0L) > 60_000L)
             }
             val probeCompleted = AtomicInteger(0)
             if (toProbe.isNotEmpty()) {
                 _state.update {
-                    it.copy(playbackStatus = "Measuring ${toProbe.size} direct sources with Media3 · video and audio checked separately · four at a time. Torrent sources stay unprobed fallbacks.")
+                    it.copy(playbackStatus = "Measuring ${toProbe.size} of ${directChoices.size} direct sources · unlisted, 4K, and 1080p only · four at a time. Other qualities, embeds, and torrents stay unprobed.")
                 }
                 val semaphore = Semaphore(MAX_SIMULTANEOUS_SOURCE_PROBES)
                 supervisorScope {
@@ -999,7 +1100,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 withContext(Dispatchers.Main.immediate) {
                                     if (requestId == playbackRequestId) {
                                         _state.update { stateNow -> stateNow.copy(
-                                            playbackStatus = "Media3 preflight $finished/${toProbe.size} · muted video decode or explicit track-only result · selecting by decoded output size first."
+                                            playbackStatus = "Media3 preflight $finished/${toProbe.size} · muted video decode or explicit track-only result · 4K ranked first."
                                         ) }
                                     }
                                 }
@@ -1012,7 +1113,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val candidates = rawCandidates.map { candidate ->
                 candidate.copy(measured = measuredSourceTracks[candidate.choice.sourceIdentity()])
             }.sortedWith(
-                compareBy<RankedPlayBestChoice> { it.choice.sourceKey in previouslyFailedKeys }
+                compareByDescending<RankedPlayBestChoice>(::resolutionPriority)
+                    .thenBy { it.choice.sourceKey in previouslyFailedKeys }
                     .thenBy { when {
                         it.measured?.videoDecoded == true -> 0
                         it.measured?.hasVideoTrack == true -> 1
@@ -1027,9 +1129,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .thenByDescending { it.direct },
             )
             playBestScannedCount = candidates.size
-            val decodedVideos = candidates.count { it.measured?.videoDecoded == true }
-            val reportedVideoTracks = candidates.count { it.measured?.hasVideoTrack == true }
-            val reportedAudioTracks = candidates.count { it.measured?.audioTracks?.isNotEmpty() == true }
+            val eligibleIds = priorityDirectChoices.mapTo(mutableSetOf()) { it.choice.sourceIdentity() }
+            val eligibleCandidates = candidates.filter { it.choice.sourceIdentity() in eligibleIds }
+            val decodedVideos = eligibleCandidates.count { it.measured?.videoDecoded == true }
+            val reportedVideoTracks = eligibleCandidates.count { it.measured?.hasVideoTrack == true }
+            val reportedAudioTracks = eligibleCandidates.count { it.measured?.audioTracks?.isNotEmpty() == true }
             if (candidates.isEmpty()) {
                 playBestResumePositionMs = null
                 playBestScanJob = null
@@ -1041,9 +1145,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         toast = "No playable source is available. Refresh sources or inspect filtered results.",
                     )
                 }
+                resumeSourceQualityScan()
                 return@launch
             }
-            _state.update { it.copy(playbackStatus = "Media3 scanned ${directChoices.size} direct URLs: decoded real frames from $decodedVideos; $reportedVideoTracks reported video tracks and $reportedAudioTracks audio tracks. Play Best ranks decoded output dimensions first; track-only results are explicitly unverified fallbacks.") }
+            _state.update { it.copy(playbackStatus = "Media3 scanned ${priorityDirectChoices.size} eligible direct URLs (unlisted, 4K, and 1080p only): decoded real frames from $decodedVideos; $reportedVideoTracks reported video tracks and $reportedAudioTracks audio tracks. 4K ranks first; track-only results are explicitly unverified fallbacks.") }
             val plans = withContext(Dispatchers.IO) {
                 // Separate-source combinations are formed only from Media3-confirmed video-only
                 // and audio-only sources. Unknown/unprobed URLs are single-source fallbacks, never
@@ -1069,7 +1174,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         RankedPlayBestPair(video, audio)
                     }
                 } }.distinctBy { "${it.video.choice.sourceIdentity()}|${it.audio.choice.sourceIdentity()}" }.sortedWith(
-                    compareBy<RankedPlayBestPair> { listOf(it.video.choice, it.audio.choice).count { source -> source.sourceKey in previouslyFailedKeys } }
+                    compareByDescending<RankedPlayBestPair> { resolutionPriority(it.video) }
+                        .thenBy { listOf(it.video.choice, it.audio.choice).count { source -> source.sourceKey in previouslyFailedKeys } }
                         .thenBy { seekabilityOrder(sourceSeekability[it.video.choice.sourceIdentity()]) + seekabilityOrder(sourceSeekability[it.audio.choice.sourceIdentity()]) }
                         .thenBy { minOf(providerPriority(it.video.choice.providerName), providerPriority(it.audio.choice.providerName)) }
                         .thenByDescending { it.video.measured?.pixelCount ?: 0L }
@@ -1089,7 +1195,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     .map { PlayBestPlan(it.choice) }
                     .toList()
+                val rankedBySource = candidates.associateBy { it.choice.sourceIdentity() }
                 (pairs.take(MAX_PLAY_BEST_PAIR_HEADSTART) + singles + pairs.drop(MAX_PLAY_BEST_PAIR_HEADSTART))
+                    .sortedWith(
+                        compareByDescending<PlayBestPlan> { plan ->
+                            rankedBySource[plan.video.sourceIdentity()]?.let(::resolutionPriority) ?: plan.video.advisoryRank.resolution
+                        }.thenBy { plan ->
+                            listOfNotNull(plan.video, plan.audio).count { it.sourceKey in previouslyFailedKeys }
+                        },
+                    )
                     .take(MAX_PLAY_BEST_PAIR_CANDIDATES)
             }
             withContext(Dispatchers.Main.immediate) {
@@ -1099,6 +1213,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     playBestSessionActive = false
                     playBestResumePositionMs = null
                     _state.update { it.copy(playbackStarting = false, playbackStatus = null, playbackProgress = null, toast = "All ${candidates.size} playable sources were ranked, but none formed a compatible video/audio plan. Choose a source manually or refresh results.") }
+                    resumeSourceQualityScan()
                 } else {
                     playBestPlans = plans
                     playBestPlanIndex = 0
@@ -1123,6 +1238,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     toast = "Ranked $playBestScannedCount playable sources and tried $playBestAttemptsStarted startup options. None exposed a usable video track. Choose another result manually or refresh sources.${reason?.let { text -> " Last issue: ${text.take(100)}" }.orEmpty()}",
                 )
             }
+            resumeSourceQualityScan()
             return
         }
         var plan: PlayBestPlan? = null
@@ -1176,6 +1292,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun play(choice: StreamChoice, resumePositionMs: Long? = null) {
         if (!preservePlayBestSession) {
+            sourceQualityScanJob?.cancel()
+            sourceQualityScanJob = null
+            _state.update { state -> state.copy(details = state.details?.copy(sourceScanStatus = "Paused during playback.")) }
             clearPlayBestSession()
             SeekableSourceCache.cancel()
         }
@@ -1590,8 +1709,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playbackRequestId++
         seekableDownloadJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) { SeekableSourceCache.cancel() }
+        val detail = _state.value.details
         _state.update { it.copy(playerUrl = null, playerStream = null, playerAudioStream = null, playerAudioUrl = null, playerProgressId = "", playerResumePositionMs = null, playerSubtitles = emptyList(), playbackStatus = null, playbackStarting = false) }
         viewModelScope.launch(Dispatchers.IO) { TorrentPlayback.stop() }
+        if (detail != null && detail.streams.isNotEmpty()) {
+            startSourceQualityScan(detail.item.key, detail.selectedSeason, detail.selectedEpisode, detail.streams, streamRequestId)
+        }
     }
     fun closeDetails() {
         clearPlayBestSession()
@@ -1602,6 +1725,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         detailsJob?.cancel()
         streamScanJob?.cancel()
+        sourceQualityScanJob?.cancel()
+        sourceQualityScanJob = null
         detailsRequestId++
         episodeRequestId++
         streamRequestId++

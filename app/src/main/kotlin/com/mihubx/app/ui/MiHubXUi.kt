@@ -795,6 +795,7 @@ private fun DetailsOverlay(
                     failedSourceKeys = failedSourceKeys,
                     failureReasons = sourceFailureReasons,
                     sourceTrackScans = detail.sourceTrackScans,
+                    sourceScanStatus = detail.sourceScanStatus,
                     onSelect = { choice -> vm.play(choice) },
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
                 )

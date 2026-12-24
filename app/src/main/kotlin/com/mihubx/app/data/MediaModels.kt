@@ -124,6 +124,7 @@ data class DetailState(
     val details: TmdbDetails? = null,
     val streams: List<StreamChoice> = emptyList(),
     val sourceTrackScans: Map<String, SourceTrackScan> = emptyMap(),
+    val sourceScanStatus: String? = null,
     val endpointChecks: List<ProviderEndpointCheck> = emptyList(),
     val loading: Boolean = true,
     val error: String? = null,

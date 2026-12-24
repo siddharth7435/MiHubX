@@ -1,6 +1,8 @@
 package com.mihubx.app.ui
 
 import android.graphics.Color as AndroidColor
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -49,6 +51,8 @@ fun FlixEmbedPlayer(
     var webView by remember(url) { mutableStateOf<WebView?>(null) }
     var pageError by remember(url) { mutableStateOf<String?>(null) }
     var loading by remember(url) { mutableStateOf(true) }
+    val loadTimeoutHandler = remember(url) { Handler(Looper.getMainLooper()) }
+    var loadTimeoutRunnable by remember(url) { mutableStateOf<Runnable?>(null) }
     BackHandler(onBack = onClose)
 
     DisposableEffect(lifecycleOwner, webView) {
@@ -63,6 +67,8 @@ fun FlixEmbedPlayer(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
+            loadTimeoutRunnable = null
             view?.let {
                 it.stopLoading()
                 it.loadUrl("about:blank")
@@ -86,7 +92,11 @@ fun FlixEmbedPlayer(
                     color = Color(0xFFB8C7D5), maxLines = 2, style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Button(onClick = { webView?.reload() }, enabled = webView != null) { Text("Reload") }
+            Button(onClick = {
+                pageError = null
+                loading = true
+                webView?.reload()
+            }, enabled = webView != null) { Text("Reload") }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
@@ -114,11 +124,22 @@ fun FlixEmbedPlayer(
                         webChromeClient = WebChromeClient()
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: android.graphics.Bitmap?) {
+                                loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
                                 loading = true
                                 pageError = null
+                                val currentView = view ?: return
+                                val timeout = Runnable {
+                                    loading = false
+                                    pageError = "The embedded player did not finish opening. Reload it or close this player."
+                                    runCatching { currentView.stopLoading() }
+                                }
+                                loadTimeoutRunnable = timeout
+                                loadTimeoutHandler.postDelayed(timeout, 30_000L)
                             }
 
                             override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                                loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
+                                loadTimeoutRunnable = null
                                 loading = false
                             }
 
@@ -133,8 +154,23 @@ fun FlixEmbedPlayer(
                                 error: android.webkit.WebResourceError?,
                             ) {
                                 if (request?.isForMainFrame == true) {
+                                    loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
+                                    loadTimeoutRunnable = null
                                     loading = false
-                                    pageError = "The embedded provider page could not be loaded. Check its availability and network access."
+                                    pageError = "The embedded provider page could not be loaded. Check its availability and network access, then reload."
+                                }
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: android.webkit.WebResourceResponse?,
+                            ) {
+                                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
+                                    loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
+                                    loadTimeoutRunnable = null
+                                    loading = false
+                                    pageError = "The embedded provider returned HTTP ${errorResponse?.statusCode}. Reload or choose another source."
                                 }
                             }
                         }

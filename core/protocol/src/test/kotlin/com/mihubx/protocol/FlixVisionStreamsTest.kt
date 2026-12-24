@@ -37,7 +37,7 @@ class FlixVisionStreamsTest {
         assertEquals("https://fli.cx/api/s/abc123?token=one&quality=1080p", stream.url)
         assertEquals("https://fli.cx/watch/title-2024", stream.headers["Referer"])
         assertTrue(stream.name.orEmpty().contains("FVSTREAM 5"))
-        assertTrue(stream.name.orEmpty().contains("quality unreported"))
+        assertTrue(stream.name.orEmpty().contains("resolution not reported"))
         assertFalse(stream.title.orEmpty().contains("1080p"))
     }
 

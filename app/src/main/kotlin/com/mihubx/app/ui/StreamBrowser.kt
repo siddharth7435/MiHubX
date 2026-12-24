@@ -47,6 +47,7 @@ fun StreamBrowser(
     failedSourceKeys: Set<String>,
     failureReasons: Map<String, String> = emptyMap(),
     sourceTrackScans: Map<String, SourceTrackScan> = emptyMap(),
+    sourceScanStatus: String? = null,
     onSelect: (StreamChoice) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -67,12 +68,14 @@ fun StreamBrowser(
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Text(
-            "VIDEO/AUDIO ARE RANKED SEPARATELY. BEFORE SCAN, LABELS ARE PROVIDER CLAIMS. PLAY BEST MUTED-PREFLIGHTS DIRECT URLS; ONLY DECODED FRAME SIZE IS MEASURED. TORRENTS REMAIN UNVERIFIED UNTIL PLAYED.",
+            "QUALITY SCANS CHECK ONLY UNLISTED, 4K, AND 1080P DIRECT SOURCES. PROVIDER LABELS ARE CLAIMS UNTIL VERIFIED; TORRENTS AND EMBED PLAYERS ARE NOT MEDIA3-PREFLIGHTED.",
             color = BrowserMuted,
             fontSize = 10.sp,
             lineHeight = 14.sp,
             letterSpacing = .5.sp,
         )
+        Text("“Resolution not reported” means the provider omitted quality metadata; it does not mean the source is low quality.", color = BrowserMuted, fontSize = 10.sp)
+        sourceScanStatus?.let { status -> Text(status, color = BrowserGold, fontSize = 10.sp) }
         FilterLine("QUALITY", listOf("All qualities") + qualities, qualityFilter) { qualityFilter = it }
         FilterLine("AUDIO", listOf("All languages") + languages, languageFilter) { languageFilter = it }
         if (failedSourceKeys.isNotEmpty()) {
@@ -243,7 +246,7 @@ internal fun sourceQuality(choice: StreamChoice, measured: SourceTrackScan? = nu
         4 -> "Advertised 1080p Full HD · unverified"
         3 -> "Advertised 720p HD · unverified"
         2 -> "Advertised SD · unverified"
-        else -> "Quality unlisted · not measured"
+        else -> "Provider did not report resolution · not measured"
     }
 }
 

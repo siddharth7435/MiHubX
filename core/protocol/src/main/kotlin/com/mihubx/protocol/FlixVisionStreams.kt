@@ -138,7 +138,7 @@ object FlixVisionStreams {
             if (!url.isHttps || !url.host.isFlixVisionHost() || url.username.isNotEmpty() || url.password.isNotEmpty()) return@forEach
             if (!url.encodedPath.startsWith("/api/s/")) return@forEach
             results[url.toString()] = AddonStream(
-                name = "$PROVIDER_NAME · Direct · quality unreported",
+                name = "$PROVIDER_NAME · Direct · resolution not reported",
                 title = "Direct source from FlixVision's FVSTREAM 5 flow. Quality and tracks are not advertised; inspect after playback starts.",
                 url = url.toString(), headers = mapOf("Referer" to watchUrl.toString()),
             )
@@ -160,7 +160,7 @@ object FlixVisionStreams {
             }
             val media = resolved.toHttpUrlOrNull()?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() } ?: return@forEach
             results[media.toString()] = AddonStream(
-                name = "$providerKey · Playlist media · quality unreported",
+                name = "$providerKey · Playlist media · resolution not reported",
                 title = "Media URL referenced by an FVSTREAM page. This is an unverified direct source; track and quality metadata are unknown.",
                 url = media.toString(), headers = mapOf("Referer" to refererUrl.toString()),
             )

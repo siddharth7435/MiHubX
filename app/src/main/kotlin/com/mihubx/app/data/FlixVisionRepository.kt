@@ -127,7 +127,7 @@ class FlixVisionRepository(
                     it.isHttps && it.username.isEmpty() && it.password.isEmpty()
                 } ?: return@ignoreSourceFailure null
                 AddonStream(
-                    name = "${FlixVisionStreams.NORMAL_PROVIDER_NAME} · ${entry.title} · quality unreported",
+                    name = "${FlixVisionStreams.NORMAL_PROVIDER_NAME} · ${entry.title} · resolution not reported",
                     title = "Direct playlist source from the un-numbered FVSTREAM flow. Provider language label: ${entry.title}. Quality and tracks are unverified.",
                     url = sourceUrl.toString(),
                     headers = mapOf("Referer" to pageUrl.toString(), "User-Agent" to FRAME_USER_AGENT),

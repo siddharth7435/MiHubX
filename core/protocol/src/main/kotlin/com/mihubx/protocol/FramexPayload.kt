@@ -64,11 +64,14 @@ object FramexPayload {
                 val url = rawUrl.toHttpUrlOrNull()
                     ?.takeIf { it.isHttps && it.host.isNotBlank() && it.username.isEmpty() && it.password.isEmpty() }
                     ?: return@mapNotNull null
-                val quality = source.get("quality")?.takeIf { it.isJsonPrimitive }?.asString
-                    ?.takeIf(String::isNotBlank)?.take(32) ?: "quality unreported"
+                val providerQuality = source.get("quality")?.takeIf { it.isJsonPrimitive }?.asString
+                    ?.takeIf(String::isNotBlank)?.take(32)
+                val qualityLabel = providerQuality ?: "resolution not reported"
+                val qualityDescription = providerQuality?.let { "Provider-advertised quality: $it." }
+                    ?: "The provider did not report a resolution."
                 AddonStream(
-                    name = "$quality · FVSTREAM 6 · Direct · English (provider label)",
-                    title = "Provider-advertised quality: $quality. English is FlixVision's provider label; actual audio/video tracks must be verified in the player.",
+                    name = "$qualityLabel · FVSTREAM 6 · Direct · English (provider label)",
+                    title = "$qualityDescription English is FlixVision's provider label; actual audio/video tracks must be verified in the player.",
                     url = url.toString(),
                     headers = mapOf(
                         "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
