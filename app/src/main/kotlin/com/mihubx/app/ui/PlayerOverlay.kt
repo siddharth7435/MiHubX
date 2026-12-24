@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -164,6 +165,7 @@ fun PlayerOverlay(
     onCombineStreams: (video: StreamChoice, audio: StreamChoice, resumePositionMs: Long) -> Unit,
     onPlayBest: () -> Unit,
     onProgress: (progressId: String, positionMs: Long, durationMs: Long) -> Unit,
+    onLivePosition: (positionMs: Long) -> Unit,
     onRefreshSources: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -282,6 +284,7 @@ fun PlayerOverlay(
 
     var tracks by remember(player) { mutableStateOf(player.currentTracks) }
     var playbackState by remember(player) { mutableStateOf(player.playbackState) }
+    var bufferingVisible by remember(player) { mutableStateOf(false) }
     var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
     var position by remember(player) { mutableStateOf(0L) }
     var duration by remember(player) { mutableStateOf(0L) }
@@ -483,6 +486,7 @@ fun PlayerOverlay(
         var lastPersistedPosition = 0L
         while (isActive) {
             position = player.currentPosition.coerceAtLeast(0L)
+            onLivePosition(position)
             duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
             seekable = player.isCurrentMediaItemSeekable
             playbackState = player.playbackState
@@ -494,7 +498,15 @@ fun PlayerOverlay(
                 onProgress(progressId, position, duration)
                 lastPersistedPosition = position
             }
-            delay(500)
+            delay(200)
+        }
+    }
+    LaunchedEffect(playbackState) {
+        if (playbackState == Player.STATE_BUFFERING) {
+            delay(120)
+            bufferingVisible = playbackState == Player.STATE_BUFFERING
+        } else {
+            bufferingVisible = false
         }
     }
     LaunchedEffect(controls) {
@@ -576,6 +588,21 @@ fun PlayerOverlay(
             modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { controls = true } },
             update = { it.player = exoPlayer; it.resizeMode = aspects[aspect].first },
         )
+        if (bufferingVisible) {
+            Column(
+                Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xCC10151D)).padding(horizontal = 18.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(30.dp),
+                    color = PlayerGold,
+                    strokeWidth = 3.dp,
+                )
+                Text("BUFFERING", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp)
+            }
+        }
         if (controls && !isPlaying && playbackState == Player.STATE_READY && panel == null) {
             val selectedVideo = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
                 (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it) }

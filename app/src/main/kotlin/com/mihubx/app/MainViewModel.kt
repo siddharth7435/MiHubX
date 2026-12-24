@@ -2,6 +2,7 @@ package com.mihubx.app
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import com.google.gson.JsonObject
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -52,6 +53,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -96,6 +98,7 @@ private const val MAX_PLAY_BEST_PAIR_HEADSTART = 3
 private const val MAX_PLAY_BEST_PAIR_CANDIDATES = 24
 private const val MAX_PLAY_BEST_EMBED_FALLBACKS = 6
 private const val MAX_SIMULTANEOUS_SOURCE_PROBES = 3
+private const val PLAY_BEST_SCAN_WINDOW_MS = 120_000L
 private val PRIORITY_SCAN_RESOLUTIONS = setOf(0, 4, 6)
 
 sealed class MainTab(val label: String, val icon: String) {
@@ -1002,6 +1005,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun recordLivePlaybackPosition(positionMs: Long) {
+        val position = positionMs.coerceAtLeast(0L)
+        _state.update { state ->
+            if (state.playerUrl != null) state.copy(playerResumePositionMs = position) else state
+        }
+    }
+
     fun recordPlaybackProgress(progressId: String, positionMs: Long, durationMs: Long) {
         val current = _state.value
         val detail = current.details ?: return
@@ -1086,6 +1096,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 toast = null,
             )
         }
+        val scanDeadlineElapsedMs = SystemClock.elapsedRealtime() + PLAY_BEST_SCAN_WINDOW_MS
         playBestScanJob = viewModelScope.launch {
             qualityScanToStop?.join()
             if (requestId != playbackRequestId) return@launch
@@ -1197,20 +1208,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 supervisorScope {
                     val workers = toProbe.map { candidate ->
                         async(Dispatchers.IO) {
-                            sourceProbeSemaphore.withPermit {
-                                val sourceId = candidate.choice.sourceIdentity()
-                                val result = try {
-                                    probeDirectSource(
-                                        getApplication<Application>(), candidate.choice,
-                                        decodeFrame = !playbackStarted.get(),
-                                    )
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    null
+                            val result = try {
+                                val remainingMs = scanDeadlineElapsedMs - SystemClock.elapsedRealtime()
+                                if (remainingMs <= 0L) null else withTimeoutOrNull(remainingMs) {
+                                    sourceProbeSemaphore.withPermit {
+                                        probeDirectSource(
+                                            getApplication<Application>(), candidate.choice,
+                                            decodeFrame = !playbackStarted.get(),
+                                        )
+                                    }
                                 }
-                                resultChannel.send(SourceProbeResult(candidate.copy(measured = result), result))
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
                             }
+                            resultChannel.send(SourceProbeResult(candidate.copy(measured = result), result))
                         }
                     }
                     var initialCompleted = 0
@@ -1220,13 +1233,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val sourceId = candidate.choice.sourceIdentity()
                         val active = activePlayBestChoice
                         val firstScan = result.scan
-                        if (playbackStarted.get() && firstScan != null && firstScan.hasVideoTrack &&
+                        if (SystemClock.elapsedRealtime() < scanDeadlineElapsedMs &&
+                            playbackStarted.get() && firstScan != null && firstScan.hasVideoTrack &&
                             !firstScan.videoDecoded && active != null &&
                             isBetterPlayBestResolution(candidate, active) &&
                             upgradeFrameProbeAttempted.add(sourceId)) {
+                            val remainingMs = scanDeadlineElapsedMs - SystemClock.elapsedRealtime()
                             val decoded = runCatching {
-                                sourceProbeSemaphore.withPermit {
-                                    probeDirectSource(getApplication<Application>(), candidate.choice, decodeFrame = true)
+                                withTimeoutOrNull(remainingMs) {
+                                    sourceProbeSemaphore.withPermit {
+                                        probeDirectSource(getApplication<Application>(), candidate.choice, decodeFrame = true)
+                                    }
                                 }
                             }.getOrNull()
                             if (decoded != null) {

@@ -171,6 +171,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 onCombineStreams = { videoChoice, audioChoice, resumeMs -> viewModel.playCombined(videoChoice, audioChoice, resumeMs) },
                 onPlayBest = viewModel::playBestStream,
                 onProgress = viewModel::recordPlaybackProgress,
+                onLivePosition = viewModel::recordLivePlaybackPosition,
                 onRefreshSources = viewModel::refreshCurrentSources,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -658,10 +659,10 @@ private fun DetailsOverlay(
     val compact = LocalConfiguration.current.screenWidthDp < 600
     var showAllSources by remember(detail.item.key, detail.selectedSeason, detail.selectedEpisode) { mutableStateOf(false) }
     var showEndpointChecks by remember(detail.item.key, detail.selectedSeason, detail.selectedEpisode) { mutableStateOf(false) }
-    val detailsFocusRequester = remember { FocusRequester() }
+    val playFocusRequester = remember { FocusRequester() }
     LaunchedEffect(detail.item.key) {
         withFrameNanos { }
-        detailsFocusRequester.requestFocus()
+        runCatching { playFocusRequester.requestFocus() }
     }
     Box(modifier.background(Ink.copy(alpha = .985f)).focusGroup()) {
         item.backdropUrl?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(350.dp)) }
@@ -670,7 +671,7 @@ private fun DetailsOverlay(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("DETAILS", color = Brass, fontSize = 10.sp, letterSpacing = 2.4.sp)
                 Spacer(Modifier.weight(1f))
-                ActionChip("CLOSE", onClick = vm::closeDetails, modifier = Modifier.focusRequester(detailsFocusRequester).testTag("details-close"))
+                ActionChip("CLOSE", onClick = vm::closeDetails, modifier = Modifier.testTag("details-close"))
             }
             Spacer(Modifier.height(24.dp))
             if (compact) {
@@ -679,7 +680,7 @@ private fun DetailsOverlay(
                         item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                     }
                     Spacer(Modifier.height(14.dp))
-                    DetailsMetadata(item, detail, library, failedSourceKeys, vm, Modifier.fillMaxWidth())
+                    DetailsMetadata(item, detail, library, failedSourceKeys, vm, playFocusRequester, Modifier.fillMaxWidth())
                 }
             } else {
                 Row(verticalAlignment = Alignment.Top) {
@@ -687,7 +688,7 @@ private fun DetailsOverlay(
                         item.posterUrl?.let { AsyncImage(model = it, contentDescription = item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                     }
                     Spacer(Modifier.width(26.dp))
-                    DetailsMetadata(item, detail, library, failedSourceKeys, vm, Modifier.weight(1f).padding(top = 8.dp))
+                    DetailsMetadata(item, detail, library, failedSourceKeys, vm, playFocusRequester, Modifier.weight(1f).padding(top = 8.dp))
                 }
             }
             Spacer(Modifier.height(25.dp))
@@ -765,7 +766,7 @@ private fun DetailsOverlay(
                     }
                     ActionChip(if (detail.loading) "SEARCHING…" else "REFRESH SOURCES", enabled = !detail.loading, onClick = vm::refreshCurrentSources)
                 }
-                Text("PLAY BEST ranks loaded results immediately, then tries ranked startup options until one exposes real tracks or the bounded list is exhausted. Functioning playback is never interrupted for a better source; optional failover starts only after a fatal error. Position restoration depends on the replacement being seekable, and the transition is not gapless. Torrent availability depends on peers and network conditions.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("PLAY BEST starts the best advertised source immediately and probes up to three direct sources concurrently for no more than two minutes. A verified better source may replace the current one, with a brief buffer; it resumes from the live position when the replacement is seekable. Optional failover also starts only after a fatal error. Source changes are not gapless, and torrent availability depends on peers and network conditions.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                 if (detail.endpointChecks.isNotEmpty()) {
@@ -855,7 +856,7 @@ private fun EpisodeCard(
 }
 
 @Composable
-private fun DetailsMetadata(item: MediaRef, detail: com.mihubx.app.data.DetailState, library: List<MediaRef>, failedSourceKeys: Set<String>, vm: MainViewModel, modifier: Modifier) {
+private fun DetailsMetadata(item: MediaRef, detail: com.mihubx.app.data.DetailState, library: List<MediaRef>, failedSourceKeys: Set<String>, vm: MainViewModel, playFocusRequester: FocusRequester, modifier: Modifier) {
     val compact = LocalConfiguration.current.screenWidthDp < 600
     Column(modifier) {
         Text(item.title, color = Paper, fontSize = if (compact) 27.sp else 33.sp, lineHeight = if (compact) 32.sp else 38.sp, fontWeight = FontWeight.Light, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -875,6 +876,7 @@ private fun DetailsMetadata(item: MediaRef, detail: com.mihubx.app.data.DetailSt
             selected = bestReady,
             enabled = bestReady,
             onClick = vm::playBestStream,
+            modifier = Modifier.focusRequester(playFocusRequester).testTag("details-play"),
         )
         Spacer(Modifier.height(13.dp))
         Text(item.overview?.ifBlank { "No synopsis available." } ?: "No synopsis available.", color = Color(0xFFD1D3D7), fontSize = 14.sp, lineHeight = 22.sp, maxLines = 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 720.dp))
