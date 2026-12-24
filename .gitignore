@@ -12,6 +12,9 @@ local.properties
 .idea/
 *.iml
 
+# User-supplied analysis artifacts
+/google_drive/*.apk
+
 # OS
 .DS_Store
 Thumbs.db

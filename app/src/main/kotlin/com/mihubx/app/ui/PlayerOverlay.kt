@@ -155,7 +155,7 @@ fun PlayerOverlay(
     failedSourceKeys: Set<String>,
     onSourceReady: (StreamChoice, seekable: Boolean, hasVideoTrack: Boolean) -> Boolean,
     onCombinedReady: (video: StreamChoice, audio: StreamChoice, seekable: Boolean, hasVideoTrack: Boolean, hasAudioTrack: Boolean, hasRequestedAudio: Boolean) -> Boolean,
-    onSourceFailed: (video: StreamChoice, audio: StreamChoice?) -> Unit,
+    onSourceFailed: (video: StreamChoice, audio: StreamChoice?, failureCategory: String, positionMs: Long) -> Unit,
     onMakeSeekable: (StreamChoice) -> Unit,
     onClose: () -> Unit,
     onNextEpisode: () -> Unit,
@@ -163,6 +163,7 @@ fun PlayerOverlay(
     onCombineStreams: (video: StreamChoice, audio: StreamChoice, resumePositionMs: Long) -> Unit,
     onPlayBest: () -> Unit,
     onProgress: (progressId: String, positionMs: Long, durationMs: Long) -> Unit,
+    onRefreshSources: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -422,7 +423,9 @@ fun PlayerOverlay(
                 error = playerErrorMessage(exception)
                 if (!sourceFailureReported) {
                     sourceFailureReported = true
-                    currentStream?.let { onSourceFailed(it, audioStream) }
+                    currentStream?.let {
+                        onSourceFailed(it, audioStream, playerErrorMessage(exception), player.currentPosition.coerceAtLeast(0L))
+                    }
                 }
             }
         }
@@ -675,6 +678,7 @@ fun PlayerOverlay(
                         ) {
                             Text(err, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                             PlayerIconControl(Icons.Filled.Refresh, "RETRY", onClick = { error = null; player.prepare(); player.playWhenReady = true }, onFocused = { playerControlFocused = it })
+                            PlayerIconControl(Icons.Filled.Refresh, "REFRESH SOURCES", onClick = onRefreshSources, onFocused = { playerControlFocused = it })
                         }
                     }
                     seekMessage?.let { Text(it, color = PlayerGold, fontSize = 11.sp, modifier = Modifier.padding(bottom = 5.dp)) }

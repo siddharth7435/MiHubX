@@ -133,6 +133,13 @@ fun MiHubXUi(viewModel: MainViewModel) {
     ) {
         val phoneLayout = maxWidth < 600.dp
         when {
+            state.playerUrl != null && state.playerStream?.isNativeEmbed == true -> FlixEmbedPlayer(
+                url = state.playerUrl!!,
+                title = state.playerTitle,
+                choice = state.playerStream!!,
+                onClose = viewModel::closePlayer,
+                modifier = Modifier.fillMaxSize(),
+            )
             state.playerUrl != null -> PlayerOverlay(
                 url = state.playerUrl!!,
                 audioUrl = state.playerAudioUrl,
@@ -161,10 +168,11 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 onCombineStreams = { videoChoice, audioChoice, resumeMs -> viewModel.playCombined(videoChoice, audioChoice, resumeMs) },
                 onPlayBest = viewModel::playBestStream,
                 onProgress = viewModel::recordPlaybackProgress,
+                onRefreshSources = viewModel::refreshCurrentSources,
                 modifier = Modifier.fillMaxSize(),
             )
             state.details != null -> DetailsOverlay(
-                state.details!!, state.episodeRows, state.episodeLoading, state.episodeError, state.library, state.failedSourceKeys,
+                state.details!!, state.episodeRows, state.episodeLoading, state.episodeError, state.library, state.failedSourceKeys, state.sourceFailureReasons,
                 viewModel, Modifier.fillMaxSize(),
             )
             phoneLayout -> Column(Modifier.fillMaxSize()) {
@@ -634,6 +642,7 @@ private fun DetailsOverlay(
     episodeError: String?,
     library: List<MediaRef>,
     failedSourceKeys: Set<String>,
+    sourceFailureReasons: Map<String, String>,
     vm: MainViewModel,
     modifier: Modifier,
 ) {
@@ -751,9 +760,9 @@ private fun DetailsOverlay(
                         val hiddenCount = detail.streams.count { it.sourceKey in failedSourceKeys }
                         Text("${readyCount} playable sources${if (hiddenCount > 0) " · $hiddenCount failed earlier" else ""}", color = Brass, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
                     }
-                    if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+                    ActionChip(if (detail.loading) "SEARCHING…" else "REFRESH SOURCES", enabled = !detail.loading, onClick = vm::refreshCurrentSources)
                 }
-                Text("PLAY BEST ranks loaded results immediately, then tries ranked startup options until one exposes real tracks or the bounded list is exhausted. Non-seekable sources can still play from the beginning. It will not switch after playback starts; torrent availability depends on peers and network conditions.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("PLAY BEST ranks loaded results immediately, then tries ranked startup options until one exposes real tracks or the bounded list is exhausted. Functioning playback is never interrupted for a better source; optional failover starts only after a fatal error. Position restoration depends on the replacement being seekable, and the transition is not gapless. Torrent availability depends on peers and network conditions.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                 if (detail.endpointChecks.isNotEmpty()) {
@@ -783,7 +792,8 @@ private fun DetailsOverlay(
                     streams = detail.streams,
                     currentSourceKey = null,
                     failedSourceKeys = failedSourceKeys,
-                    onSelect = vm::play,
+                    failureReasons = sourceFailureReasons,
+                    onSelect = { choice -> vm.play(choice) },
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
                 )
         }
@@ -889,11 +899,19 @@ private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
             }
         }
         Spacer(Modifier.height(16.dp))
-        SectionPanel("TORRENT SOURCES", "Torrent results are hidden from normal source lists unless enabled here. Enabling them may expose your IP to peers; availability depends on the swarm. MiHubX does not automatically switch sources after playback begins.") {
+        SectionPanel("TORRENT SOURCES", "Torrent results are hidden from normal source lists unless enabled here. Enabling them may expose your IP to peers; availability depends on the swarm.") {
             ActionChip(
                 if (state.showTorrentSources) "TORRENT SOURCES: ON" else "TORRENT SOURCES: OFF",
                 selected = state.showTorrentSources,
                 onClick = { vm.setTorrentSourcesVisible(!state.showTorrentSources) },
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        SectionPanel("SOURCE RECOVERY", "Automatic failover runs only after a fatal Media3 error or failed track validation. Buffering alone never triggers a switch; Media3 is allowed to keep waiting. A replacement resumes at the captured position only when seekable; source changes are not seamless.") {
+            ActionChip(
+                if (state.autoFailoverOnFatal) "AUTO FAILOVER ON FATAL ERROR: ON" else "AUTO FAILOVER ON FATAL ERROR: OFF",
+                selected = state.autoFailoverOnFatal,
+                onClick = { vm.setAutoFailoverOnFatal(!state.autoFailoverOnFatal) },
             )
         }
         Spacer(Modifier.height(20.dp))

@@ -43,6 +43,7 @@ fun StreamBrowser(
     streams: List<StreamChoice>,
     currentSourceKey: String?,
     failedSourceKeys: Set<String>,
+    failureReasons: Map<String, String> = emptyMap(),
     onSelect: (StreamChoice) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -91,6 +92,7 @@ fun StreamBrowser(
                         choice = choice,
                         selected = choice.sourceKey == currentSourceKey,
                         failed = choice.sourceKey in failedSourceKeys,
+                        failureReason = failureReasons[choice.sourceKey],
                         onClick = { onSelect(choice) },
                     )
                 }
@@ -135,7 +137,7 @@ private fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun StreamSourceCard(choice: StreamChoice, selected: Boolean, failed: Boolean, onClick: () -> Unit) {
+private fun StreamSourceCard(choice: StreamChoice, selected: Boolean, failed: Boolean, failureReason: String?, onClick: () -> Unit) {
     var focused by remember(choice.sourceKey) { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
     Column(
@@ -172,7 +174,7 @@ private fun StreamSourceCard(choice: StreamChoice, selected: Boolean, failed: Bo
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(choice.providerName, color = BrowserMuted, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (failed) Text("Tap to retry", color = Color(0xFFE6B4A8), fontSize = 9.sp)
+            if (failed) Text("${failureReason?.let { "Failed: $it · " }.orEmpty()}Tap to retry", color = Color(0xFFE6B4A8), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             else if (selected) Text("Active source", color = BrowserGold, fontSize = 9.sp)
             else Text("Tap to play", color = BrowserMuted, fontSize = 9.sp)
         }

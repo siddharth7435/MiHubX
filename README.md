@@ -1,6 +1,6 @@
 # MiHubX
 
-MiHubX is a native Kotlin app for Android TV and Android phones. It keeps the remote-first cinematic interface on TVs and switches to a touch-friendly, compact navigation layout on phones. The first functional vertical slice includes home/browse/search, TMDB metadata, a configurable Stremio manifest registry, Room-backed providers and library, and Media3 playback for direct HTTPS streams with supported side-loaded subtitles.
+MiHubX is a native Kotlin app for Android TV and Android phones. It keeps the remote-first cinematic interface on TVs and switches to a touch-friendly, compact navigation layout on phones. The first functional vertical slice includes home/browse/search, TMDB metadata, a configurable Stremio manifest registry, Room-backed providers and library, native FlixVision sources, including the un-numbered FVSTREAM service and partial FVSTREAM 2–8 flows, and Media3 playback for direct HTTPS streams with supported side-loaded subtitles.
 
 ## Build
 
@@ -26,6 +26,7 @@ The fullscreen Media3 player provides transport/seek controls, audio and subtitl
 - GitHub Actions has passed protocol tests, Android lint, Android test-source compilation, and debug APK packaging. Hosted Android emulator attempts timed out before boot, so navigation instrumentation and physical phone/TV playback are not runtime-verified.
 - TMDB requires a user-provided Read Access Token. Since a token in a client app is extractable, this is suitable for development/personal use and must be reviewed before public distribution.
 - Direct HTTPS streams are supported; torrent `infoHash`/magnet playback is intentionally not implemented.
+- Native FlixVision support covers the un-numbered FVSTREAM AllMovieLand `/play`/`playlist` flow at the inspected default host and partially covers FVSTREAM 2/3/4/5/6/7/8. Embed-only routes open in an HTTPS WebView and are not presented as Media3 direct files. FVSTREAM 2 iframe automation and FVSTREAM 7 JavaScript/AES-GCM extraction/full playlist traversal are not ported. Provider-advertised quality/language is not treated as verified playback metadata; this integration has not been tested against live services or on Android TV hardware.
 - Add-on configuration opens the supplied/provider configure page in an external browser. Generic dynamic form generation for arbitrary Stremio `config` schemas is not implemented.
 - Real target TV hardware is required to verify device-specific codecs, HDR, remote focus behavior and subtitle rendering.
 

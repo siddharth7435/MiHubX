@@ -454,6 +454,7 @@ class AppGraph(context: Context) {
     val secureStore = SecureTokenStore(context)
     val database = AppDatabase.get(context)
     val addonRepository = AddonRepository(database.addons(), secureStore)
+    val flixVisionRepository = FlixVisionRepository()
     private val tmdbClient = baseHttpClient.newBuilder().addInterceptor { chain ->
         val token = secureStore.getTmdbToken()
         val request = chain.request().newBuilder().apply {

@@ -110,6 +110,8 @@ data class AppUiState(
     val playbackStarting: Boolean = false,
     val playbackProgress: Float? = null,
     val failedSourceKeys: Set<String> = emptySet(),
+    val sourceFailureReasons: Map<String, String> = emptyMap(),
+    val autoFailoverOnFatal: Boolean = true,
     val showTorrentSources: Boolean = false,
     val playerProgressId: String = "",
     val playerResumePositionMs: Long? = null,
@@ -149,6 +151,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         AppUiState(
             tmdbConfigured = !graph.secureStore.getTmdbToken().isNullOrBlank(),
             continueWatching = continueStore.all(),
+            autoFailoverOnFatal = application.getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE)
+                .getBoolean("auto_failover_on_fatal", true),
             showTorrentSources = application.getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE)
                 .getBoolean("show_torrent_sources", false),
         ),
@@ -244,8 +248,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .edit().putBoolean("show_torrent_sources", enabled).apply()
         _state.update { it.copy(showTorrentSources = enabled) }
         _state.value.details?.let { detail ->
-            loadStreams(detail.item, detail.details, detail.selectedSeason, detail.selectedEpisode)
+            loadStreams(detail.item, detail.details, detail.selectedSeason, detail.selectedEpisode, preserveFailures = true)
         }
+    }
+
+    fun setAutoFailoverOnFatal(enabled: Boolean) {
+        getApplication<Application>().getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE)
+            .edit().putBoolean("auto_failover_on_fatal", enabled).apply()
+        _state.update { it.copy(autoFailoverOnFatal = enabled) }
+    }
+
+    fun refreshCurrentSources() {
+        val current = _state.value
+        val detail = current.details ?: return
+        loadStreams(detail.item, detail.details, detail.selectedSeason, detail.selectedEpisode, preserveFailures = true)
     }
 
     fun navigate(tab: MainTab) {
@@ -560,7 +576,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val requestId = ++detailsRequestId
         episodeRequestId++
         streamRequestId++
-        _state.update { it.copy(details = DetailState(item), episodeRows = emptyList(), episodeLoading = false, episodeError = null) }
+        _state.update { it.copy(details = DetailState(item), episodeRows = emptyList(), episodeLoading = false, episodeError = null, failedSourceKeys = emptySet(), sourceFailureReasons = emptyMap()) }
         detailsJob = viewModelScope.launch {
             val providers = graph.database.addons().enabled().sortedBy { providerPriority(it.name) }
             var details: TmdbDetails? = null
@@ -655,11 +671,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadStreams(detail.item, detail.details, detail.selectedSeason, episode)
     }
 
-    private fun loadStreams(item: MediaRef, details: TmdbDetails?, season: Int, episode: Int, autoPlay: Boolean = false) {
-        failedPlaybackSources.clear()
+    private fun loadStreams(
+        item: MediaRef,
+        details: TmdbDetails?,
+        season: Int,
+        episode: Int,
+        autoPlay: Boolean = false,
+        preserveFailures: Boolean = false,
+    ) {
+        if (!preserveFailures) failedPlaybackSources.clear()
         val requestId = ++streamRequestId
         streamScanJob?.cancel()
-        _state.update { it.copy(details = it.details?.copy(loading = true, error = null, streams = emptyList(), endpointChecks = emptyList()), failedSourceKeys = emptySet()) }
+        _state.update { state ->
+            state.copy(
+                details = state.details?.copy(
+                    loading = true, error = null,
+                    streams = if (preserveFailures) state.details?.streams.orEmpty() else emptyList(),
+                    endpointChecks = if (preserveFailures) state.details?.endpointChecks.orEmpty() else emptyList(),
+                ),
+                failedSourceKeys = if (preserveFailures) state.failedSourceKeys else emptySet(),
+                sourceFailureReasons = if (preserveFailures) state.sourceFailureReasons else emptyMap(),
+            )
+        }
         streamScanJob = viewModelScope.launch {
             val providers = graph.database.addons().enabled()
                 .filterNot { provider ->
@@ -680,13 +713,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val supportedType = streamTypes.firstOrNull { manifest.supports("stream", it, id) } ?: return@mapNotNull null
                 entity to supportedType
             }
-            val outcomes = supervisorScope {
-                compatible.map { (entity, resourceType) -> async {
+            val (outcomes, flixResult) = supervisorScope {
+                val native = async {
+                    runCatchingCancellable { graph.flixVisionRepository.scan(item, season, episode, details?.imdb ?: item.imdbId) }
+                }
+                val addonResults = compatible.map { (entity, resourceType) -> async {
                     Triple(entity, resourceType, runCatchingCancellable { graph.addonRepository.getStreams(entity, resourceType, id!!) })
                 } }.awaitAll()
+                addonResults to native.await()
             }
+            val streamMediaId = id ?: item.key
+            val flixScan = flixResult.getOrNull()
+            val nativeStreams = flixScan?.streams.orEmpty()
             val returned = outcomes.flatMap { (entity, resourceType, result) ->
                 result.getOrDefault(emptyList()).map { StreamChoice(entity.providerKey, entity.name, it, id!!, resourceType) }
+            } + nativeStreams.map { stream ->
+                val flowNumber = Regex("FVSTREAM\\s+(\\d+)", RegexOption.IGNORE_CASE).find(stream.name.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()
+                val nativeKey = flowNumber?.let { "flixvision-fvstream$it" } ?: "flixvision-fvstream"
+                val nativeProvider = when (flowNumber) {
+                    null -> "FVSTREAM · AllMovieLand"
+                    2 -> "FVSTREAM 2 · StreamingUnity"
+                    3 -> "FVSTREAM 3 · VixSrc/Vixcloud"
+                    4 -> "FVSTREAM 4 · VidSrc/Cloudnestra"
+                    6 -> "FVSTREAM 6 · Framex"
+                    7 -> "FVSTREAM 7 · Xpass"
+                    8 -> "FVSTREAM 8 · Cinejoy/VidSrc"
+                    else -> "FVSTREAM 5 · FlixVision"
+                }
+                StreamChoice(nativeKey, nativeProvider, stream, streamMediaId, protocolType)
             }
             // Keep provider-specific copies of the same URL: their auth headers and health may differ.
             val showTorrents = _state.value.showTorrentSources
@@ -696,6 +750,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .thenByDescending { it.advisoryRank }.thenByDescending { it.playableUrl != null })
                 .toList()
             val failures = outcomes.count { it.third.isFailure }
+            val nativeQueried = item.mediaType in setOf("movie", "tv", "series")
+            val totalFailedRequests = failures + if (nativeQueried && flixResult.isFailure) 1 else 0
+            val totalStreamRequests = compatible.size + if (nativeQueried) 1 else 0
             val playable = unique.count(StreamChoice::isPlayable)
             val outcomeByProvider = outcomes.associateBy { it.first.providerKey }
             val endpointChecks = providers.map { entity ->
@@ -741,16 +798,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-            }
+            } + (flixScan?.checks ?: listOf(
+                ProviderEndpointCheck(
+                    "Native FVSTREAM",
+                    "Request failed (${flixResult.exceptionOrNull()?.javaClass?.simpleName ?: "unknown error"})",
+                    false,
+                ),
+            ))
             if (requestId != streamRequestId) return@launch
             val activeDetail = _state.value.details
             if (activeDetail == null || activeDetail.item.key != item.key || activeDetail.selectedSeason != season || activeDetail.selectedEpisode != episode) return@launch
             val diagnostic = when {
-                providers.isEmpty() -> "No add-ons are enabled. Install and enable a provider that advertises the stream resource."
-                id == null -> "No usable content ID is available for stream lookup. Add an IMDb ID or select an item with a supported provider ID."
-                compatible.isEmpty() -> "${providers.size} enabled add-on(s), but none advertises stream support for $protocolType IDs like ${id.take(40)}. Cinemeta is metadata/catalog only; add a compatible stream provider."
-                failures == compatible.size -> "All $failures compatible provider request(s) failed. Check provider configuration, network access, and manifest status, then refresh."
-                failures > 0 && unique.isEmpty() -> "$failures of ${compatible.size} compatible provider request(s) failed; the others returned no streams. Check provider status/configuration."
+                providers.isEmpty() && unique.isEmpty() -> "No Stremio add-ons are enabled, and native FVSTREAM direct-source lookup returned no playable source. Provider status is listed below."
+                id == null && unique.isEmpty() -> "No add-on-compatible content ID is available. FVSTREAM 5 still searched by title; FVSTREAM 6 needs a numeric TMDB ID. Check provider status below."
+                compatible.isEmpty() && unique.isEmpty() -> "${providers.size} enabled add-on(s), but none advertises stream support for $protocolType IDs${id?.let { " like ${it.take(40)}" }.orEmpty()}. Native FVSTREAM direct-source lookup returned no playable source."
+                totalStreamRequests > 0 && totalFailedRequests == totalStreamRequests -> "All $totalFailedRequests source request(s) failed. Check provider/network status below, then refresh."
+                totalFailedRequests > 0 && unique.isEmpty() -> "$totalFailedRequests of $totalStreamRequests source request(s) failed; the others returned no playable sources. Check status below."
                 unique.isEmpty() && !showTorrents && returned.any(StreamChoice::torrentPlayable) -> "Torrent results are hidden. Turn them on in Add-ons → Torrent Sources to display or play them."
                 unique.isEmpty() -> "${compatible.size} compatible provider(s) responded with no stream results for this title/episode."
                 playable == 0 && unique.any { !it.stream.infoHash.isNullOrBlank() } -> "${unique.size} result(s) include a torrent hash, but it is malformed and cannot be started."
@@ -848,9 +911,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playBestSessionActive = false
     }
 
-    fun playBestStream() {
+    fun playBestStream() = startPlayBest(resetFailedHistory = true)
+
+    private fun startPlayBest(resetFailedHistory: Boolean) {
         clearPlayBestSession()
-        failedPlaybackSources.clear()
+        if (resetFailedHistory) failedPlaybackSources.clear()
         val state = _state.value
         playBestResumePositionMs = state.playerResumePositionMs
         if (state.playerUrl != null) {
@@ -871,7 +936,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Provider results can be numerous, and URL validation/rank extraction are not UI work.
             val candidates = withContext(Dispatchers.IO) {
                 streamChoices.asSequence()
-                    .filter(StreamChoice::isPlayable)
+                    .filter { it.isPlayable && !it.isNativeEmbed }
                     .distinctBy { it.sourceIdentity() }
                     .map { choice -> RankedPlayBestChoice(choice, choice.advisoryRank, choice.playableUrl != null) }
                     .sortedWith(
@@ -1035,9 +1100,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             SeekableSourceCache.cancel()
         }
         failedPlaybackSources.remove(choice.sourceIdentity()) // An explicit user choice gets a fresh attempt.
-        _state.update { it.copy(failedSourceKeys = it.failedSourceKeys - choice.sourceKey) }
+        _state.update {
+            it.copy(
+                failedSourceKeys = it.failedSourceKeys - choice.sourceKey,
+                sourceFailureReasons = it.sourceFailureReasons - choice.sourceKey,
+            )
+        }
         val requestId = ++playbackRequestId
         val directUrl = choice.playableUrl
+        if (choice.isNativeEmbed && directUrl != null) {
+            viewModelScope.launch(Dispatchers.IO) { runCatching { TorrentPlayback.stop() } }
+            activatePlayer(choice, directUrl, resumePositionMs)
+            return
+        }
         if (directUrl != null) {
             val bestAttempt = preservePlayBestSession
             _state.update {
@@ -1111,6 +1186,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Combine one video candidate with one audio candidate on a single Media3 timeline. */
     fun playCombined(videoChoice: StreamChoice, audioChoice: StreamChoice, resumePositionMs: Long? = null) {
+        if (videoChoice.isNativeEmbed || audioChoice.isNativeEmbed) {
+            _state.update { it.copy(toast = "Provider embed pages do not expose separate Media3 video/audio tracks to combine.") }
+            return
+        }
         if (!preservePlayBestSession) {
             clearPlayBestSession()
             SeekableSourceCache.cancel()
@@ -1139,7 +1218,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         failedPlaybackSources.remove(videoChoice.sourceIdentity())
         failedPlaybackSources.remove(audioChoice.sourceIdentity())
-        _state.update { it.copy(failedSourceKeys = it.failedSourceKeys - videoChoice.sourceKey - audioChoice.sourceKey) }
+        _state.update {
+            it.copy(
+                failedSourceKeys = it.failedSourceKeys - videoChoice.sourceKey - audioChoice.sourceKey,
+                sourceFailureReasons = it.sourceFailureReasons - videoChoice.sourceKey - audioChoice.sourceKey,
+            )
+        }
         val requestId = ++playbackRequestId
         _state.update {
             it.copy(
@@ -1201,6 +1285,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun makeSourceSeekable(choice: StreamChoice) {
         val current = _state.value
+        if (choice.isNativeEmbed) {
+            _state.update { it.copy(toast = "Provider embed pages cannot be copied as a direct media file.") }
+            return
+        }
         if (current.playerStream?.sourceIdentity() != choice.sourceIdentity() || choice.playableUrl == null) return
         if (seekableDownloadJob?.isActive == true) {
             _state.update { it.copy(toast = "A seekable copy is already being prepared.") }
@@ -1238,18 +1326,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         else -> "%.0f KB".format(value.toDouble() / (1L shl 10))
     }
 
+    private fun recordPlaybackFailure(choice: StreamChoice, category: String) {
+        failedPlaybackSources += choice.sourceIdentity()
+        _state.update { state ->
+            state.copy(
+                failedSourceKeys = state.failedSourceKeys + choice.sourceKey,
+                sourceFailureReasons = state.sourceFailureReasons + (choice.sourceKey to category.take(120)),
+            )
+        }
+    }
+
+    private fun recoverAfterPlaybackFailure(positionMs: Long?, reason: String) {
+        if (playBestSessionActive) {
+            advancePlayBestPlan(reason.lowercase())
+            return
+        }
+        val current = _state.value
+        if (current.autoFailoverOnFatal) {
+            _state.update { it.copy(playerResumePositionMs = positionMs?.coerceAtLeast(0L) ?: it.playerResumePositionMs, toast = null) }
+            startPlayBest(resetFailedHistory = false)
+        } else {
+            _state.update {
+                it.copy(
+                    playerUrl = null, playerStream = null, playerAudioUrl = null, playerAudioStream = null,
+                    playerSubtitles = emptyList(), playbackStarting = false,
+                    toast = "$reason Automatic failover is off; select another source or enable it in Add-ons.",
+                )
+            }
+        }
+    }
+
     fun onStreamReady(choice: StreamChoice, seekable: Boolean, hasVideoTrack: Boolean): Boolean {
         if (_state.value.playerStream?.sourceIdentity() != choice.sourceIdentity()) return false
         if (!hasVideoTrack) {
-            failedPlaybackSources += choice.sourceIdentity()
-            _state.update { it.copy(failedSourceKeys = it.failedSourceKeys + choice.sourceKey) }
-            if (playBestSessionActive) advancePlayBestPlan("the source exposed no video track")
-            else _state.update {
-                it.copy(
-                    playerUrl = null, playerStream = null, playerAudioUrl = null, playerAudioStream = null,
-                    playerSubtitles = emptyList(), toast = "This source has no video track, so playback was stopped. Choose another source or use PLAY BEST.",
-                )
-            }
+            recordPlaybackFailure(choice, "No video track")
+            recoverAfterPlaybackFailure(_state.value.playerResumePositionMs, "The source exposed no video track")
             return false
         }
         sourceSeekability[choice.sourceIdentity()] = seekable
@@ -1282,18 +1393,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> null
         }
         if (rejection != null) {
-            if (playBestSessionActive) {
-                when {
-                    !hasVideoTrack -> failedPlaybackSources += videoChoice.sourceIdentity()
-                    !hasAudioTrack || !hasRequestedAudio -> failedPlaybackSources += audioChoice.sourceIdentity()
-                }
-                advancePlayBestPlan(rejection.lowercase())
-            } else _state.update {
-                it.copy(
-                    playerUrl = null, playerStream = null, playerAudioUrl = null, playerAudioStream = null,
-                    playerSubtitles = emptyList(), toast = "$rejection The pair was stopped; choose another source or use PLAY BEST.",
-                )
-            }
+            val failedChoice = if (!hasVideoTrack) videoChoice else audioChoice
+            recordPlaybackFailure(failedChoice, rejection)
+            recoverAfterPlaybackFailure(current.playerResumePositionMs, rejection)
             return false
         }
         sourceSeekability[videoChoice.sourceIdentity()] = seekable
@@ -1308,21 +1410,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    fun onStreamFailed(choice: StreamChoice, audioChoice: StreamChoice?) {
+    fun onStreamFailed(choice: StreamChoice, audioChoice: StreamChoice?, failureCategory: String, positionMs: Long) {
         val current = _state.value
         if (current.playerStream?.sourceIdentity() != choice.sourceIdentity()) return
-        if (audioChoice == null || !playBestSessionActive) {
-            failedPlaybackSources += choice.sourceIdentity()
-            audioChoice?.let { failedPlaybackSources += it.sourceIdentity() }
-        }
-        val reason = "${if (audioChoice == null) "The source" else "The combined sources"} did not load or stopped before a usable video was ready."
-        _state.update {
-            it.copy(
-                failedSourceKeys = it.failedSourceKeys + choice.sourceKey + listOfNotNull(audioChoice?.sourceKey),
-                toast = if (playBestSessionActive) null else "$reason Playback won't change sources automatically; choose one manually.",
-            )
-        }
-        if (playBestSessionActive) advancePlayBestPlan(reason.lowercase())
+        recordPlaybackFailure(choice, failureCategory)
+        audioChoice?.let { recordPlaybackFailure(it, failureCategory) }
+        recoverAfterPlaybackFailure(positionMs.coerceAtLeast(0L), failureCategory)
     }
 
     fun dismissPlaybackStatus(cancel: Boolean = false) {

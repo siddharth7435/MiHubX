@@ -58,10 +58,13 @@ data class StreamChoice(
         return (stream.sources + magnetTrackers).distinct()
     }
     val torrentPlayable: Boolean get() = torrentInfoHash != null
-    val isPlayable: Boolean get() = playableUrl != null || torrentPlayable
+    val isNativeEmbed: Boolean get() = providerKey.startsWith("flixvision-fvstream") &&
+        runCatching { stream.behaviorHints?.get("mihubxNativeEmbed")?.asBoolean == true }.getOrDefault(false)
+    val isPlayable: Boolean get() = playableUrl != null || torrentPlayable || isNativeEmbed
     /** Stable in-memory source identifier; never persist the raw URL. */
     val sourceKey: String get() = "$providerKey:${torrentInfoHash ?: playableUrl ?: stream.url.orEmpty()}"
     val transportDescription: String get() = when {
+        isNativeEmbed -> "Embedded provider web player · Media3 tracks unavailable"
         playableUrl?.startsWith("https://", true) == true -> "Direct HTTPS · Media3 candidate"
         playableUrl?.startsWith("http://", true) == true -> "Direct HTTP · unencrypted connection"
         torrentPlayable -> "Torrent/P2P · built-in engine; connects to peers"
