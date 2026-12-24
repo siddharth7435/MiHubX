@@ -71,7 +71,6 @@ jobs:
           if count == 0:
               print('No lint XML issues found. Reports: ' + ', '.join(sorted(seen)))
           PY
-            while IFS= read -r line; do echo "::error::$line"; done < /tmp/lint-findings.log
             python3 - <<'PY' > /tmp/test-errors.log
           import glob
           import xml.etree.ElementTree as ET
@@ -97,6 +96,7 @@ jobs:
               echo "::error::$line"
             done
             echo "::endgroup::"
+            while IFS= read -r line; do echo "::error::$line"; done < /tmp/lint-findings.log
             exit "$result"
           fi
           cat gradle-output.log
