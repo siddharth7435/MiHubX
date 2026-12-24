@@ -201,6 +201,23 @@ class AddonRepository(
         }.getOrDefault(false)
     }
 
+    suspend fun configureAndInstall(providerKey: String, values: Map<String, String>): Result<ProviderRecord> {
+        val source = runCatchingCancellable {
+            val previous = dao.find(providerKey) ?: error("Provider is no longer installed")
+            val rawUrl = secureStore.decryptOrNull(previous.manifestUrlCipher)
+                ?: error("Saved manifest URL cannot be decrypted. Remove and install this provider again.")
+            val manifest = parseStoredManifest(previous)
+            val configuredUrl = StremioRoutes.configuredManifestUrl(rawUrl, manifest.config, values)?.toString()
+                ?: error("Configuration is incomplete or unsupported by this add-on")
+            val configureUrl = StremioRoutes.configurePageUrl(configuredUrl)?.toString()
+            Triple(previous.providerKey, configuredUrl, configureUrl)
+        }
+        val (previousKey, configuredUrl, configureUrl) = source.getOrElse { return Result.failure(it) }
+        val result = validateAndInstall(configuredUrl, configureUrl)
+        if (result.isSuccess && result.getOrThrow().providerKey != previousKey) dao.remove(previousKey)
+        return result
+    }
+
     suspend fun validateAndInstall(urlInput: String, configureUrlInput: String? = null): Result<ProviderRecord> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
             val url = canonicalManifestUrl(urlInput)
@@ -294,11 +311,21 @@ class AddonRepository(
 
     private suspend fun requestText(url: String): String = requestSlots.withPermit { getText(url) }
 
-    private fun getText(url: String): String {
+    private fun getText(url: String, redirectCount: Int = 0): String {
         val parsed = url.toHttpUrlOrNull() ?: error("Invalid URL")
         require(parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty()) { "Only HTTPS provider URLs are accepted" }
         val request = Request.Builder().url(parsed).header("User-Agent", "MiHubX/0.1.0 Android TV").get().build()
         http.newCall(request).execute().use { response ->
+            if (response.isRedirect) {
+                if (redirectCount >= 3) error("Provider redirect limit exceeded")
+                val location = response.header("Location") ?: error("Provider returned a redirect without a Location")
+                val target = response.request.url.resolve(location) ?: error("Provider returned an invalid redirect URL")
+                require(target.isHttps && target.username.isEmpty() && target.password.isEmpty()) { "Provider redirect must remain HTTPS" }
+                require(target.host.equals(parsed.host, ignoreCase = true) && target.port == parsed.port) {
+                    "Provider redirected to a different host; add the final HTTPS manifest URL instead"
+                }
+                return getText(target.toString(), redirectCount + 1)
+            }
             if (!response.isSuccessful) error("Provider returned HTTP ${response.code}")
             val body = response.body ?: error("Provider returned an empty response")
             if (body.contentLength() > MAX_RESPONSE_BYTES) error("Provider response is too large")

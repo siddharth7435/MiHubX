@@ -15,6 +15,7 @@ import com.mihubx.app.data.HomeSection
 import com.mihubx.app.data.LibraryEntity
 import com.mihubx.app.data.MediaRef
 import com.mihubx.app.data.ProviderPreset
+import com.mihubx.app.data.ProviderEndpointCheck
 import com.mihubx.app.data.StreamChoice
 import com.mihubx.app.data.SeekableSourceCache
 import com.mihubx.app.data.TmdbDetails
@@ -28,6 +29,7 @@ import com.mihubx.app.data.toProviderRecord
 import com.mihubx.protocol.AddonSubtitle
 import com.mihubx.protocol.ManifestParseResult
 import com.mihubx.protocol.ManifestParser
+import com.mihubx.protocol.StremioRoutes
 import com.mihubx.protocol.StreamAdvisoryRank
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +79,9 @@ data class AppUiState(
     val tmdbStatus: String = "TMDB is optional; enabled add-on catalogs can provide search and browsing when their manifests support it.",
     val providerUrlDraft: String = "",
     val configureUrlDraft: String = "",
+    val addonConfigProviderKey: String? = null,
+    val addonConfigValues: Map<String, String> = emptyMap(),
+    val addonConfigBusy: Boolean = false,
     val providerBusy: Boolean = false,
     val providerMessage: String? = null,
     val browse: BrowsePageState = BrowsePageState(),
@@ -156,8 +161,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         enabled = entity.enabled,
                         status = entity.status,
                         validatedAt = entity.validatedAt,
-                        configureUrl = record.configureUrl,
+                        configureUrl = record.configureUrl ?: if (record.manifest.configurable || record.manifest.configurationRequired) {
+                            StremioRoutes.configurePageUrl(record.manifestUrl)?.toString()
+                        } else null,
                         manifestUrl = record.manifestUrl.toHttpUrlOrNull()?.host ?: "Saved provider",
+                        configFields = record.manifest.config,
+                        configurable = record.manifest.configurable,
+                        configurationRequired = record.manifest.configurationRequired,
                     )
                 }
                 _state.update { it.copy(providers = providers) }
@@ -199,7 +209,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val installed = outcomes.count { it.second }
             val unavailable = outcomes.filterNot { it.second }.map { it.first }
-            if (installed > 0) loadProviderCatalogs()
+            if (installed > 0) {
+                loadProviderCatalogs()
+                _state.value.details?.let { detail ->
+                    loadStreams(detail.item, detail.details, detail.selectedSeason, detail.selectedEpisode)
+                }
+            }
             val message = when {
                 unavailable.isEmpty() -> "${installed} requested add-ons installed. Stream results still depend on each provider's configuration and availability."
                 installed == 0 -> "Requested add-ons could not be reached: ${unavailable.joinToString()}. MiHubX will retry in 12 hours; you can also retry from Suggested Manifests."
@@ -598,7 +613,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         failedPlaybackSources.clear()
         val requestId = ++streamRequestId
         streamScanJob?.cancel()
-        _state.update { it.copy(details = it.details?.copy(loading = true, error = null, streams = emptyList()), failedSourceKeys = emptySet()) }
+        _state.update { it.copy(details = it.details?.copy(loading = true, error = null, streams = emptyList(), endpointChecks = emptyList()), failedSourceKeys = emptySet()) }
         streamScanJob = viewModelScope.launch {
             val providers = graph.database.addons().enabled()
             val base = details?.imdb ?: item.contentId
@@ -621,6 +636,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .sortedWith(compareByDescending<StreamChoice> { it.advisoryRank }.thenByDescending { it.playableUrl != null })
             val failures = outcomes.count { it.second.isFailure }
             val playable = unique.count(StreamChoice::isPlayable)
+            val outcomeByProvider = outcomes.associate { (entity, result) -> entity.providerKey to result }
+            val endpointChecks = providers.map { entity ->
+                val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest
+                when {
+                    id == null -> ProviderEndpointCheck(entity.name, "Not queried: no usable title ID", false)
+                    manifest == null -> ProviderEndpointCheck(entity.name, "Not queried: invalid saved manifest", false)
+                    !manifest.supports("stream", protocolType, id) -> ProviderEndpointCheck(entity.name, "Not queried: does not support $protocolType / this ID", false)
+                    else -> {
+                        val result = outcomeByProvider[entity.providerKey]
+                        when {
+                            result == null -> ProviderEndpointCheck(entity.name, "Not queried", false)
+                            result.isSuccess -> {
+                                val streams = result.getOrNull().orEmpty()
+                                val playableCount = streams.count { stream ->
+                                    StreamChoice(entity.providerKey, entity.name, stream, id!!, protocolType).isPlayable
+                                }
+                                val setupUrl = streams.asSequence().mapNotNull { it.externalUrl }
+                                    .mapNotNull { it.toHttpUrlOrNull()?.takeIf { url -> url.isHttps && url.username.isEmpty() && url.password.isEmpty() }?.toString() }
+                                    .firstOrNull()
+                                val setupRequired = streams.any { stream ->
+                                    val text = listOfNotNull(stream.name, stream.title, stream.description).joinToString(" ").lowercase()
+                                    listOf("invalid api key", "invalid configuration", "not authenticated", "requires authentication", "requires personal authentication", "setup first", "set up infini", "pseudo requis").any(text::contains)
+                                }
+                                when {
+                                    setupRequired -> ProviderEndpointCheck(entity.name, "Provider reports configuration/authentication required", false, setupUrl)
+                                    playableCount > 0 -> ProviderEndpointCheck(entity.name, "Endpoint replied: $playableCount playable stream(s)", true)
+                                    setupUrl != null -> ProviderEndpointCheck(entity.name, "Setup link returned; no media stream", false, setupUrl)
+                                    streams.isEmpty() -> ProviderEndpointCheck(entity.name, "Endpoint replied: no streams", false)
+                                    else -> ProviderEndpointCheck(entity.name, "Endpoint replied: ${streams.size} non-playable result(s)", false)
+                                }
+                            }
+                            else -> {
+                                val failure = result.exceptionOrNull()
+                                val safeMessage = failure?.message?.takeIf {
+                                    it.startsWith("Provider returned HTTP ") || it.startsWith("Provider redirected")
+                                }
+                                    ?: "Request failed (${failure?.javaClass?.simpleName ?: "unknown error"})"
+                                ProviderEndpointCheck(entity.name, safeMessage, false)
+                            }
+                        }
+                    }
+                }
+            }
             if (requestId != streamRequestId) return@launch
             val activeDetail = _state.value.details
             if (activeDetail == null || activeDetail.item.key != item.key || activeDetail.selectedSeason != season || activeDetail.selectedEpisode != episode) return@launch
@@ -637,7 +695,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else -> null
             }
             _state.update { state -> state.copy(
-                details = state.details?.copy(streams = unique, loading = false, error = diagnostic),
+                details = state.details?.copy(streams = unique, endpointChecks = endpointChecks, loading = false, error = diagnostic),
             ) }
             val viable = unique.filter(StreamChoice::isPlayable)
             val pendingResume = pendingResumeEntry
@@ -1314,6 +1372,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setProviderUrlDraft(value: String) = _state.update { it.copy(providerUrlDraft = value) }
     fun setConfigureUrlDraft(value: String) = _state.update { it.copy(configureUrlDraft = value) }
+
+    fun beginAddonSetup(provider: UiProvider) {
+        val initial = provider.configFields.associate { field ->
+            val default = field.defaultValue.orEmpty()
+            field.key to when {
+                field.type == "checkbox" && default.equals("checked", true) -> "checked"
+                field.type == "select" -> default.takeIf { it in field.options } ?: field.options.firstOrNull().orEmpty()
+                else -> default
+            }
+        }
+        _state.update { it.copy(addonConfigProviderKey = provider.key, addonConfigValues = initial, addonConfigBusy = false, providerMessage = null) }
+    }
+
+    fun setAddonConfigValue(key: String, value: String) = _state.update { state ->
+        state.copy(addonConfigValues = state.addonConfigValues + (key to value.take(4_096)))
+    }
+
+    fun closeAddonSetup() = _state.update { it.copy(addonConfigProviderKey = null, addonConfigValues = emptyMap(), addonConfigBusy = false) }
+
+    fun saveAddonSetup() {
+        val current = _state.value
+        val provider = current.providers.firstOrNull { it.key == current.addonConfigProviderKey } ?: run {
+            _state.update { it.copy(addonConfigBusy = false, providerMessage = "Provider is no longer installed.") }
+            return
+        }
+        _state.update { it.copy(addonConfigBusy = true, providerMessage = "Saving ${provider.name} setup…") }
+        viewModelScope.launch {
+            graph.addonRepository.configureAndInstall(provider.key, current.addonConfigValues)
+                .onSuccess { record ->
+                    _state.update { it.copy(addonConfigProviderKey = null, addonConfigValues = emptyMap(), addonConfigBusy = false, providerMessage = "${record.manifest.name} setup saved; testing the stream endpoint for the open title.") }
+                    loadProviderCatalogs()
+                    _state.value.details?.let { detail -> loadStreams(detail.item, detail.details, detail.selectedSeason, detail.selectedEpisode) }
+                }
+                .onFailure { error ->
+                    _state.update { it.copy(addonConfigBusy = false, providerMessage = error.message?.take(180) ?: "Could not save add-on setup") }
+                }
+        }
+    }
 
     fun installProvider() {
         val url = _state.value.providerUrlDraft

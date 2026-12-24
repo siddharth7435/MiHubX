@@ -955,13 +955,22 @@ private fun formatInfo(format: Format): String {
 
 private fun createMediaSourceFactory(context: Context, choice: StreamChoice?): DefaultMediaSourceFactory {
     val headers = runCatching {
-        val hints = choice?.stream?.behaviorHints
-        val json = hints?.getAsJsonObject("proxyHeaders") ?: hints?.getAsJsonObject("requestHeaders")
-        json?.entrySet()?.mapNotNull { (name, value) ->
+        val sourceHeaders = linkedMapOf<String, String>().apply {
+            putAll(choice?.stream?.headers.orEmpty())
+            val hints = choice?.stream?.behaviorHints
+            val json = hints?.getAsJsonObject("proxyHeaders") ?: hints?.getAsJsonObject("requestHeaders")
+            json?.entrySet()?.forEach { (name, value) ->
+                runCatching { value.asString }.getOrNull()?.let { put(name, it) }
+            }
+        }
+        sourceHeaders.mapNotNull { (name, value) ->
             val key = name.trim()
-            if (key.isBlank() || key.equals("host", true) || key.equals("content-length", true) || key.equals("connection", true)) return@mapNotNull null
-            runCatching { value.asString }.getOrNull()?.takeIf { it.length <= 4_096 }?.let { key to it }
-        }?.toMap().orEmpty()
+            if (!key.matches(Regex("[A-Za-z0-9-]{1,100}")) ||
+                key.equals("host", true) || key.equals("content-length", true) ||
+                key.equals("connection", true) || key.equals("transfer-encoding", true)
+            ) return@mapNotNull null
+            value.takeIf { it.length <= 4_096 && '\\r' !in it && '\\n' !in it }?.let { key to it }
+        }.toMap()
     }.getOrDefault(emptyMap())
     val http = DefaultHttpDataSource.Factory()
         .setConnectTimeoutMs(20_000)

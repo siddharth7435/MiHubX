@@ -19,6 +19,7 @@ data class AddonManifest(
     val catalogs: List<ManifestCatalog>,
     val configurable: Boolean,
     val configurationRequired: Boolean,
+    val config: List<ManifestConfigField>,
 ) {
     fun supports(resource: String, type: String, contentId: String? = null): Boolean {
         val declaration = resources.firstOrNull { it.name == resource } ?: return false
@@ -44,6 +45,15 @@ data class ManifestCatalog(
 
 data class CatalogExtra(val name: String, val required: Boolean)
 
+data class ManifestConfigField(
+    val key: String,
+    val type: String,
+    val title: String,
+    val required: Boolean,
+    val defaultValue: String?,
+    val options: List<String>,
+)
+
 data class AddonStream(
     val name: String? = null,
     val title: String? = null,
@@ -51,6 +61,8 @@ data class AddonStream(
     val url: String? = null,
     val infoHash: String? = null,
     val sources: List<String> = emptyList(),
+    val headers: Map<String, String> = emptyMap(),
+    val externalUrl: String? = null,
     val subtitles: List<AddonSubtitle> = emptyList(),
     val behaviorHints: JsonObject? = null,
 )
@@ -92,11 +104,32 @@ object ManifestParser {
                     catalogs = catalogs,
                     configurable = hints?.get("configurable")?.asBooleanOrNull() ?: false,
                     configurationRequired = hints?.get("configurationRequired")?.asBooleanOrNull() ?: false,
+                    config = root.array("config")?.mapNotNull(::parseConfigField)?.take(64).orEmpty(),
                 ),
             )
         } catch (_: Exception) {
             invalid("Manifest is not valid JSON or does not match the expected structure")
         }
+    }
+
+    private fun parseConfigField(element: JsonElement): ManifestConfigField? {
+        if (!element.isJsonObject) return null
+        val obj = element.asJsonObject
+        val key = obj.string("key")?.takeIf { it.matches(Regex("[A-Za-z0-9_.-]{1,80}")) } ?: return null
+        val type = obj.string("type")?.lowercase() ?: return null
+        if (type !in setOf("text", "number", "password", "checkbox", "select")) return null
+        val options = obj.array("options")?.mapNotNull { option ->
+            option.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString?.take(160)
+        }?.take(100).orEmpty()
+        if (type == "select" && options.isEmpty()) return null
+        return ManifestConfigField(
+            key = key,
+            type = type,
+            title = obj.string("title")?.take(120) ?: key,
+            required = obj.get("required")?.asBooleanOrNull() ?: false,
+            defaultValue = obj.string("default")?.take(4_096),
+            options = options,
+        )
     }
 
     private fun parseResource(element: JsonElement): ManifestResource? = when {
@@ -154,6 +187,50 @@ object StremioRoutes {
         it.isHttps && it.username.isEmpty() && it.password.isEmpty()
     }
 
+    fun configurePageUrl(rawManifestUrl: String): HttpUrl? {
+        val manifest = manifestUrl(rawManifestUrl) ?: return null
+        val builder = manifest.newBuilder()
+        if (manifest.pathSegments.lastOrNull() == "manifest.json") builder.removePathSegment(manifest.pathSize - 1)
+        return builder.addPathSegment("configure").build()
+    }
+
+    /** Builds the standard Stremio per-user config path, without putting config values in query strings. */
+    fun configuredManifestUrl(
+        rawManifestUrl: String,
+        fields: List<ManifestConfigField>,
+        values: Map<String, String>,
+    ): HttpUrl? {
+        val manifest = manifestUrl(rawManifestUrl) ?: return null
+        if (fields.isEmpty()) return null
+        val config = JsonObject()
+        fields.forEach { field ->
+            val value = values[field.key].orEmpty().take(4_096)
+            if (field.required && value.isBlank()) return null
+            when (field.type) {
+                "checkbox" -> if (value in setOf("on", "true", "checked")) config.addProperty(field.key, "on")
+                "select" -> if (value.isNotBlank()) {
+                    if (value !in field.options) return null
+                    config.addProperty(field.key, value)
+                }
+                else -> if (value.isNotBlank()) config.addProperty(field.key, value)
+            }
+        }
+        if (config.entrySet().isEmpty()) return null
+        val configPath = config.toString()
+        if (configPath.length > 8_192) return null
+
+        val builder = manifest.newBuilder()
+        if (manifest.pathSegments.lastOrNull() == "manifest.json") builder.removePathSegment(manifest.pathSize - 1)
+        // Replace an existing configuration segment when reconfiguring an add-on installed by MiHubX.
+        val current = builder.build()
+        val finalSegment = current.pathSegments.lastOrNull()
+        val isExistingConfig = finalSegment?.let { segment ->
+            runCatching { JsonParser.parseString(segment).isJsonObject }.getOrDefault(false)
+        } == true
+        if (isExistingConfig && current.pathSize > 0) builder.removePathSegment(current.pathSize - 1)
+        return builder.addPathSegment(configPath).addPathSegment("manifest.json").build()
+    }
+
     fun resourceUrl(rawManifestUrl: String, resource: String, type: String, id: String): HttpUrl? {
         val manifest = manifestUrl(rawManifestUrl) ?: return null
         if (resource !in setOf("catalog", "meta", "stream", "subtitles")) return null
@@ -198,6 +275,12 @@ object StremioResponseParser {
             url = obj.string("url"),
             infoHash = obj.string("infoHash"),
             sources = obj.getAsJsonArray("sources")?.mapNotNull { if (it.isJsonPrimitive) it.asString else null }?.take(80).orEmpty(),
+            headers = obj.getAsJsonObject("headers")?.entrySet()?.mapNotNull { (name, value) ->
+                if (value.isJsonPrimitive && value.asJsonPrimitive.isString && name.length in 1..100) {
+                    name to value.asString.take(4_096)
+                } else null
+            }?.toMap().orEmpty(),
+            externalUrl = obj.string("externalUrl")?.take(2_048),
             subtitles = obj.getAsJsonArray("subtitles")?.mapNotNull { item ->
                 if (!item.isJsonObject) return@mapNotNull null
                 val sub = item.asJsonObject

@@ -109,11 +109,11 @@ import com.mihubx.app.data.toMediaRef
 import androidx.compose.ui.text.input.VisualTransformation
 
 private val Ink = Color(0xFF090B10)
-private val Panel = Color(0xFF12161E)
+internal val Panel = Color(0xFF12161E)
 private val PanelRaised = Color(0xFF1A202A)
 private val Brass = Color(0xFFC89B5D)
-private val Paper = Color(0xFFF2EEE7)
-private val Muted = Color(0xFF929BA8)
+internal val Paper = Color(0xFFF2EEE7)
+internal val Muted = Color(0xFF929BA8)
 private val Line = Color(0xFF282F3A)
 
 @Composable
@@ -629,11 +629,13 @@ private fun DetailsOverlay(
     vm: MainViewModel,
     modifier: Modifier,
 ) {
+    val context = LocalContext.current
     val metadata = detail.details
     val seasons = metadata?.seasons.orEmpty()
     val item = metadata?.toMediaRef() ?: detail.item
     val compact = LocalConfiguration.current.screenWidthDp < 600
     var showAllSources by remember(detail.item.key, detail.selectedSeason, detail.selectedEpisode) { mutableStateOf(false) }
+    var showEndpointChecks by remember(detail.item.key, detail.selectedSeason, detail.selectedEpisode) { mutableStateOf(false) }
     val detailsFocusRequester = remember { FocusRequester() }
     LaunchedEffect(detail.item.key) {
         withFrameNanos { }
@@ -744,6 +746,25 @@ private fun DetailsOverlay(
                 Text("PLAY BEST ranks loaded results immediately, then tries ranked startup options until one exposes real tracks or the bounded list is exhausted. Non-seekable sources can still play from the beginning. It will not switch after playback starts; torrent availability depends on peers and network conditions.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+                if (detail.endpointChecks.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    ActionChip(if (showEndpointChecks) "HIDE PROVIDER CHECKS" else "CHECK PROVIDERS (${detail.endpointChecks.size})", onClick = { showEndpointChecks = !showEndpointChecks })
+                    if (showEndpointChecks) Column(
+                        Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        detail.endpointChecks.forEach { check ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(check.providerName, color = Paper, fontSize = 10.sp, modifier = Modifier.weight(0.42f))
+                                Text(check.result, color = if (check.success) Color(0xFF91B99A) else Color(0xFFD59C79), fontSize = 10.sp, lineHeight = 14.sp, modifier = Modifier.weight(if (check.actionUrl == null) 0.58f else 0.42f))
+                                check.actionUrl?.let { url ->
+                                    Spacer(Modifier.width(6.dp))
+                                    ActionChip("OPEN SETUP", onClick = { openExternal(context, url) })
+                                }
+                            }
+                        }
+                    }
+                }
                 if (detail.streams.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     ActionChip(if (showAllSources) "HIDE SOURCE LIST" else "MANAGE SOURCES (${detail.streams.size})", onClick = { showAllSources = !showAllSources })
@@ -847,7 +868,7 @@ private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (compact) 16.dp else 34.dp, vertical = 8.dp)) {
         Text("Add-ons", color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
         Spacer(Modifier.height(6.dp))
-        Text("Your 18 supplied manifest URLs are set up automatically in the background; unreachable manifests are retried every 12 hours. Provider URLs are stored encrypted on this device; remote manifests and results are untrusted. Catalog search only works when a provider explicitly declares it. Some add-ons need provider-side configuration, and returned links may not work.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.widthIn(max = 850.dp))
+        Text("Your 18 supplied manifest URLs are set up automatically in the background; unreachable manifests are retried every 12 hours. Provider URLs are stored encrypted on this device; remote manifests and results are untrusted. Some add-ons expose setup fields here; for custom web setup, open the provider page, then paste its configured manifest URL above. Catalogs, subtitles, and stream sources are separate capabilities.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.widthIn(max = 850.dp))
         SectionPanel(
             "ONE MORE OPTION · INTERNET ARCHIVE",
             "I found a community Stremio add-on that searches Internet Archive by IMDb ID. Its current README documents local/self-hosted deployment, not a shared hosted manifest, so I did not invent a one-click URL. Archive uploads vary in rights, quality and availability.",
@@ -901,6 +922,7 @@ private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
         }
         Spacer(Modifier.height(24.dp))
     }
+    AddonConfigurationDialog(state, vm)
 }
 
 @Composable
@@ -912,9 +934,13 @@ private fun ProviderControls(provider: com.mihubx.app.data.UiProvider, vm: MainV
         ActionChip(if (provider.enabled) "ON" else "OFF", selected = provider.enabled, onClick = { vm.toggleProvider(provider, !provider.enabled) })
         Spacer(Modifier.width(7.dp))
         ActionChip("REFRESH", onClick = { vm.refreshProvider(provider) })
+        if (provider.configFields.isNotEmpty()) {
+            Spacer(Modifier.width(7.dp))
+            ActionChip("SET UP HERE", onClick = { vm.beginAddonSetup(provider) })
+        }
         provider.configureUrl?.let { configure ->
             Spacer(Modifier.width(7.dp))
-            ActionChip("CONFIGURE", onClick = { openExternal(context, configure) })
+            ActionChip(if (provider.configFields.isEmpty()) "OPEN SETUP" else "WEB SETUP", onClick = { openExternal(context, configure) })
         }
         Spacer(Modifier.width(7.dp))
         ActionChip("REMOVE", onClick = { vm.removeProvider(provider) })
@@ -977,7 +1003,7 @@ private fun SectionPanel(title: String, description: String, content: @Composabl
 }
 
 @Composable
-private fun InputField(
+internal fun InputField(
     value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier,
     password: Boolean = false, onSearch: (() -> Unit)? = null,
     fieldFocusRequester: FocusRequester? = null,

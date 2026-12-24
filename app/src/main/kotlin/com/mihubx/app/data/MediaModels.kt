@@ -5,6 +5,7 @@ import com.mihubx.protocol.AddonStream
 import com.mihubx.protocol.AddonSubtitle
 import com.mihubx.protocol.StreamAdvisoryRank
 import com.mihubx.protocol.StreamAdvisoryRanker
+import com.mihubx.protocol.ManifestConfigField
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @JvmInline value class ScreenId(val value: String)
@@ -85,14 +86,20 @@ data class UiProvider(
     val validatedAt: Long,
     val configureUrl: String?,
     val manifestUrl: String,
+    val configFields: List<ManifestConfigField> = emptyList(),
+    val configurable: Boolean = false,
+    val configurationRequired: Boolean = false,
 )
 
 data class GenreFilter(val id: Int, val name: String)
+
+data class ProviderEndpointCheck(val providerName: String, val result: String, val success: Boolean, val actionUrl: String? = null)
 
 data class DetailState(
     val item: MediaRef,
     val details: TmdbDetails? = null,
     val streams: List<StreamChoice> = emptyList(),
+    val endpointChecks: List<ProviderEndpointCheck> = emptyList(),
     val loading: Boolean = true,
     val error: String? = null,
     val selectedSeason: Int = 1,
