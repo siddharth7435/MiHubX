@@ -92,6 +92,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import java.util.concurrent.TimeUnit
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -122,6 +128,12 @@ import java.util.concurrent.atomic.AtomicLong
 
 private val PlayerPanel = Color(0xF0181D26)
 private val PlayerGold = Color(0xFFC89B5D)
+private data class IntroHaterSegment(val startMs: Long, val endMs: Long)
+private val IntroHaterHttp = OkHttpClient.Builder()
+    .connectTimeout(5, TimeUnit.SECONDS)
+    .readTimeout(5, TimeUnit.SECONDS)
+    .callTimeout(8, TimeUnit.SECONDS)
+    .build()
 private val PlayerRed = Color(0xFFE50914)
 
 @Composable
@@ -135,6 +147,7 @@ fun PlayerOverlay(
     year: String?,
     subtitles: List<AddonSubtitle>,
     isSeries: Boolean,
+    introHaterVideoId: String? = null,
     progressId: String,
     resumePositionMs: Long?,
     streamChoices: List<StreamChoice>,
@@ -275,6 +288,7 @@ fun PlayerOverlay(
     var sourceChecked by remember(url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey) { mutableStateOf(false) }
     var sourceFailureReported by remember(url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey) { mutableStateOf(false) }
     var seekMessage by remember(url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey) { mutableStateOf<String?>(null) }
+    var introSegment by remember(introHaterVideoId) { mutableStateOf<IntroHaterSegment?>(null) }
     var panel by remember { mutableStateOf<String?>(null) }
     var controls by remember { mutableStateOf(true) }
     var playerControlFocused by remember { mutableStateOf(false) }
@@ -294,7 +308,32 @@ fun PlayerOverlay(
     var aspect by remember(playbackKey) { mutableStateOf(prefs.getInt("aspect_$playbackKey", 0).coerceIn(0, 2)) }
     val aspects = listOf(AspectRatioFrameLayout.RESIZE_MODE_FIT to "FIT", AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "ZOOM", AspectRatioFrameLayout.RESIZE_MODE_FILL to "STRETCH")
     val compact = LocalConfiguration.current.screenWidthDp < 760
+    val activeIntro = introSegment?.takeIf { position >= (it.startMs - 5_000L).coerceAtLeast(0L) && position <= it.endMs }
     BackHandler(enabled = panel != null) { panel = null }
+    LaunchedEffect(introHaterVideoId) {
+        introSegment = null
+        val videoId = introHaterVideoId?.takeIf { it.matches(Regex("tt\\d{7,10}:\\d{1,3}:\\d{1,3}")) }
+            ?: return@LaunchedEffect
+        introSegment = withContext(Dispatchers.IO) {
+            runCatching {
+                val endpoint = "https://introhater.com/".toHttpUrlOrNull()!!.newBuilder()
+                    .addPathSegments("api/v1/segments").addPathSegment(videoId).build()
+                IntroHaterHttp.newCall(Request.Builder().url(endpoint).get().build()).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    val segments = JSONArray(response.body?.string() ?: "[]")
+                    (0 until segments.length()).mapNotNull { index ->
+                        val segment = segments.optJSONObject(index) ?: return@mapNotNull null
+                        val label = segment.optString("label").lowercase()
+                        if (!label.contains("intro") || label.contains("recap")) return@mapNotNull null
+                        val start = segment.optDouble("start", Double.NaN)
+                        val end = segment.optDouble("end", Double.NaN)
+                        if (!start.isFinite() || !end.isFinite() || start < 0 || end <= start) return@mapNotNull null
+                        IntroHaterSegment((start * 1000).toLong(), (end * 1000).toLong())
+                    }.minByOrNull { it.startMs }
+                }
+            }.getOrNull()
+        }
+    }
     LaunchedEffect(panel) {
         if (panel != null) {
             controls = true
@@ -617,6 +656,14 @@ fun PlayerOverlay(
                         onClick = { seekMessage = if (seekBy(player, 30_000L)) null else "This source does not support seeking." },
                         onFocused = { playerControlFocused = it },
                     )
+                    if (activeIntro != null) {
+                        Spacer(Modifier.width(if (compact) 18.dp else 28.dp))
+                        PlayerIconControl(
+                            Icons.Filled.SkipNext, "SKIP INTRO", enabled = seekable,
+                            onClick = { if (seekable) player.seekTo(activeIntro.endMs) },
+                            onFocused = { playerControlFocused = it },
+                        )
+                    }
                 }
 
                 Column(Modifier.fillMaxWidth()) {

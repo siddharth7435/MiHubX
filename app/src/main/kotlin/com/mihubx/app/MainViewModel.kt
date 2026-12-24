@@ -45,6 +45,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 private data class AddonCatalogSearch(val items: List<MediaRef>, val hasMore: Boolean, val catalogCount: Int)
 private data class PlayBestPlan(val video: StreamChoice, val audio: StreamChoice? = null)
@@ -106,6 +107,7 @@ data class AppUiState(
     val playbackStarting: Boolean = false,
     val playbackProgress: Float? = null,
     val failedSourceKeys: Set<String> = emptySet(),
+    val showTorrentSources: Boolean = false,
     val playerProgressId: String = "",
     val playerResumePositionMs: Long? = null,
     val playerSubtitles: List<AddonSubtitle> = emptyList(),
@@ -139,10 +141,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var preservePlayBestSession = false
     private var pendingResumeEntry: ContinueWatchingEntry? = null
     private val failedPlaybackSources = mutableSetOf<String>()
+    private val sourceSeekability = ConcurrentHashMap<String, Boolean>()
     private val _state = MutableStateFlow(
         AppUiState(
             tmdbConfigured = !graph.secureStore.getTmdbToken().isNullOrBlank(),
             continueWatching = continueStore.all(),
+            showTorrentSources = application.getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE)
+                .getBoolean("show_torrent_sources", false),
         ),
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -230,6 +235,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val tabHistory = mutableListOf<MainTab>()
+
+    fun setTorrentSourcesVisible(enabled: Boolean) {
+        getApplication<Application>().getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE)
+            .edit().putBoolean("show_torrent_sources", enabled).apply()
+        _state.update { it.copy(showTorrentSources = enabled) }
+        _state.value.details?.let { detail ->
+            loadStreams(detail.item, detail.details, detail.selectedSeason, detail.selectedEpisode)
+        }
+    }
 
     fun navigate(tab: MainTab) {
         val current = _state.value.tab
@@ -540,7 +554,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         streamRequestId++
         _state.update { it.copy(details = DetailState(item), episodeRows = emptyList(), episodeLoading = false, episodeError = null) }
         detailsJob = viewModelScope.launch {
-            val providers = graph.database.addons().enabled()
+            val providers = graph.database.addons().enabled().sortedBy { providerPriority(it.name) }
             var details: TmdbDetails? = null
             if (item.tmdbId != null && !graph.secureStore.getTmdbToken().isNullOrBlank()) {
                 runCatching { graph.tmdbRepository.details(item) }.onSuccess { details = it }
@@ -616,6 +630,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(details = it.details?.copy(loading = true, error = null, streams = emptyList(), endpointChecks = emptyList()), failedSourceKeys = emptySet()) }
         streamScanJob = viewModelScope.launch {
             val providers = graph.database.addons().enabled()
+                .filterNot { provider ->
+                    provider.name.equals("Showbox", true) || provider.name.equals("InfiniTerra", true) ||
+                        (provider.name.equals("LooStream", true) &&
+                            graph.secureStore.decryptOrNull(provider.manifestUrlCipher)?.toHttpUrlOrNull()?.let {
+                                it.host.equals("loostream.watcher6.de5.net", true) && it.encodedPath == "/manifest.json"
+                            } == true)
+                }
+                .sortedBy { providerPriority(it.name) }
             val base = details?.imdb ?: item.contentId
                 ?: item.key.substringAfterLast(':').takeIf(String::isNotBlank)
             val protocolType = stremioType(item.mediaType)
@@ -632,8 +654,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val returned = outcomes.flatMap { (entity, result) -> result.getOrDefault(emptyList()).map { StreamChoice(entity.providerKey, entity.name, it, id!!, protocolType) } }
             // Keep provider-specific copies of the same URL: their auth headers and health may differ.
-            val unique = returned.distinctBy { it.sourceKey }
-                .sortedWith(compareByDescending<StreamChoice> { it.advisoryRank }.thenByDescending { it.playableUrl != null })
+            val showTorrents = _state.value.showTorrentSources
+            val unique = returned.asSequence().distinctBy { it.sourceKey }
+                .filter { showTorrents || !it.torrentPlayable }
+                .sortedWith(compareBy<StreamChoice> { providerPriority(it.providerName) }
+                    .thenByDescending { it.advisoryRank }.thenByDescending { it.playableUrl != null })
+                .toList()
             val failures = outcomes.count { it.second.isFailure }
             val playable = unique.count(StreamChoice::isPlayable)
             val outcomeByProvider = outcomes.associate { (entity, result) -> entity.providerKey to result }
@@ -688,6 +714,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 compatible.isEmpty() -> "${providers.size} enabled add-on(s), but none advertises stream support for $protocolType IDs like ${id.take(40)}. Cinemeta is metadata/catalog only; add a compatible stream provider."
                 failures == compatible.size -> "All $failures compatible provider request(s) failed. Check provider configuration, network access, and manifest status, then refresh."
                 failures > 0 && unique.isEmpty() -> "$failures of ${compatible.size} compatible provider request(s) failed; the others returned no streams. Check provider status/configuration."
+                unique.isEmpty() && !showTorrents && returned.any(StreamChoice::torrentPlayable) -> "Torrent results are hidden. Turn them on in Add-ons → Torrent Sources to display or play them."
                 unique.isEmpty() -> "${compatible.size} compatible provider(s) responded with no stream results for this title/episode."
                 playable == 0 && unique.any { !it.stream.infoHash.isNullOrBlank() } -> "${unique.size} result(s) include a torrent hash, but it is malformed and cannot be started."
                 playable == 0 && unique.any { it.stream.url?.startsWith("http://", ignoreCase = true) == true } -> "${unique.size} HTTP stream(s) were advertised but could not be parsed as media URLs."
@@ -812,6 +839,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .map { choice -> RankedPlayBestChoice(choice, choice.advisoryRank, choice.playableUrl != null) }
                     .sortedWith(
                         compareBy<RankedPlayBestChoice> { it.choice.sourceKey in previouslyFailedKeys }
+                            .thenBy { seekabilityOrder(sourceSeekability[it.choice.sourceIdentity()]) }
+                            .thenBy { providerPriority(it.choice.providerName) }
                             .thenByDescending { it.rank }
                             .thenByDescending { it.direct },
                     )
@@ -855,6 +884,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ) null else RankedPlayBestPair(video, audio)
                 } }.distinctBy { "${it.video.choice.sourceIdentity()}|${it.audio.choice.sourceIdentity()}" }.sortedWith(
                     compareBy<RankedPlayBestPair> { listOf(it.video.choice, it.audio.choice).count { source -> source.sourceKey in previouslyFailedKeys } }
+                        .thenBy { seekabilityOrder(sourceSeekability[it.video.choice.sourceIdentity()]) + seekabilityOrder(sourceSeekability[it.audio.choice.sourceIdentity()]) }
+                        .thenBy { minOf(providerPriority(it.video.choice.providerName), providerPriority(it.audio.choice.providerName)) }
                         .thenBy { listOf(it.video, it.audio).count { source -> !source.direct && source.choice.torrentPlayable } }
                         .thenByDescending { it.video.rank.resolution }
                         .thenByDescending { it.audio.rank.language }
@@ -1184,6 +1215,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return false
         }
+        sourceSeekability[choice.sourceIdentity()] = seekable
         if (playBestSessionActive) {
             playBestSessionActive = false
             playBestPlans = emptyList()
@@ -1227,6 +1259,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return false
         }
+        sourceSeekability[videoChoice.sourceIdentity()] = seekable
+        sourceSeekability[audioChoice.sourceIdentity()] = seekable
         playBestSessionActive = false
         playBestPlans = emptyList()
         playBestPlanIndex = 0
@@ -1297,7 +1331,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(playerUrl = url, playerStream = choice, playerAudioStream = audioChoice, playerAudioUrl = audioUrl, playerTitle = displayTitle, playerProgressId = progressId, playerResumePositionMs = resumePositionMs, playerSubtitles = choice.stream.subtitles, playbackStatus = null, playbackStarting = false, playbackProgress = null, toast = null)
         }
         viewModelScope.launch {
-            val providers = graph.database.addons().enabled()
+            val providers = graph.database.addons().enabled().sortedBy { providerPriority(it.name) }
             val externalSubs = supervisorScope {
                 providers.mapNotNull { entity ->
                     val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest ?: return@mapNotNull null
@@ -1473,6 +1507,19 @@ private suspend fun <T> runCatchingCancellable(block: suspend () -> T): Result<T
     throw cancelled
 } catch (failure: Exception) {
     Result.failure(failure)
+}
+
+private fun seekabilityOrder(seekable: Boolean?): Int = when (seekable) {
+    true -> 0
+    null -> 1
+    false -> 2
+}
+
+private fun providerPriority(name: String): Int = when (name.trim().lowercase()) {
+    "loostream" -> 0
+    "plaviohd" -> 1
+    "froststream" -> 2
+    else -> 10
 }
 
 private fun stremioType(mediaType: String): String = if (mediaType == "tv" || mediaType == "series") "series" else "movie"

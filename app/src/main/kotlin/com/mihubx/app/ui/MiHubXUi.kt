@@ -143,6 +143,9 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 year = state.details?.item?.year,
                 subtitles = state.playerSubtitles,
                 isSeries = state.details?.item?.mediaType == "tv",
+                introHaterVideoId = state.details?.takeIf { it.item.mediaType == "tv" }?.let { detail ->
+                    (detail.details?.imdb ?: detail.item.imdbId)?.let { "$it:${detail.selectedSeason}:${detail.selectedEpisode}" }
+                },
                 progressId = state.playerProgressId,
                 resumePositionMs = state.playerResumePositionMs,
                 streamChoices = state.details?.streams.orEmpty(),
@@ -868,7 +871,7 @@ private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (compact) 16.dp else 34.dp, vertical = 8.dp)) {
         Text("Add-ons", color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
         Spacer(Modifier.height(6.dp))
-        Text("Your 18 supplied manifest URLs are set up automatically in the background; unreachable manifests are retried every 12 hours. Provider URLs are stored encrypted on this device; remote manifests and results are untrusted. Some add-ons expose setup fields here; for custom web setup, open the provider page, then paste its configured manifest URL above. Catalogs, subtitles, and stream sources are separate capabilities.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.widthIn(max = 850.dp))
+        Text("Requested public add-on manifests are set up automatically in the background; unreachable manifests are retried every 12 hours. Provider URLs are stored encrypted on this device; remote manifests and results are untrusted. For LooStream, paste your configured manifest URL here rather than installing its unconfigured base manifest; configured links remain encrypted on this device. Some add-ons expose setup fields here; for custom web setup, open the provider page, then paste its configured manifest URL above. Catalogs, subtitles, and stream sources are separate capabilities.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.widthIn(max = 850.dp))
         SectionPanel(
             "ONE MORE OPTION · INTERNET ARCHIVE",
             "I found a community Stremio add-on that searches Internet Archive by IMDb ID. Its current README documents local/self-hosted deployment, not a shared hosted manifest, so I did not invent a one-click URL. Archive uploads vary in rights, quality and availability.",
@@ -878,14 +881,22 @@ private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
                 ActionChip("COMMUNITY ADD-ON DIRECTORY", onClick = { openExternal(context, "https://stremio-addons.net/") })
             }
         }
+        Spacer(Modifier.height(16.dp))
+        SectionPanel("TORRENT SOURCES", "Torrent results are hidden from normal source lists unless enabled here. Enabling them may expose your IP to peers; availability depends on the swarm. MiHubX does not automatically switch sources after playback begins.") {
+            ActionChip(
+                if (state.showTorrentSources) "TORRENT SOURCES: ON" else "TORRENT SOURCES: OFF",
+                selected = state.showTorrentSources,
+                onClick = { vm.setTorrentSourcesVisible(!state.showTorrentSources) },
+            )
+        }
         Spacer(Modifier.height(20.dp))
         Text("SUGGESTED MANIFESTS", color = Brass, fontSize = 10.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(9.dp))
         providerPresets.forEach { preset -> PresetRow(preset, state.providerBusy, state.providers.any { it.name.equals(preset.name, true) }, { vm.installPreset(preset) }) }
         Spacer(Modifier.height(20.dp))
-        Text("ADD A MANIFEST URL", color = Brass, fontSize = 10.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
+        Text("ADD A CONFIGURED MANIFEST URL", color = Brass, fontSize = 10.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(9.dp))
-        InputField(state.providerUrlDraft, vm::setProviderUrlDraft, "https://…/manifest.json", Modifier.fillMaxWidth())
+        InputField(state.providerUrlDraft, vm::setProviderUrlDraft, "Paste configured LooStream or another HTTPS manifest URL", Modifier.fillMaxWidth())
         Spacer(Modifier.height(8.dp))
         InputField(state.configureUrlDraft, vm::setConfigureUrlDraft, "Optional add-on configuration page URL", Modifier.fillMaxWidth())
         Spacer(Modifier.height(10.dp))

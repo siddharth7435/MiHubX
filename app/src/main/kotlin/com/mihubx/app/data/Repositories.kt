@@ -147,9 +147,6 @@ val providerPresets = listOf(
         "Searches the user's debrid cloud and advertises search/skip catalog extras. Configuration is required; this is not a standalone torrent engine.",
     ),
     ProviderPreset(
-        "Showbox", "https://showbox.codiv.dpdns.org/manifest.json", null,
-        "Manifest advertises direct HTTP streams for IMDb IDs, not torrents. MiHubX can play them, but HTTP is unencrypted and should only be used with a trusted provider.",
-    ),
     ProviderPreset(
         "NoTorrent", "https://addon.notorrent2.workers.dev/manifest.json", null,
         "Manifest advertises catalog/stream resources for IMDb and tmdb_ IDs; its listed catalogs do not declare a search extra. Results are third-party claims and are not verified by the manifest.",
@@ -166,12 +163,10 @@ val defaultAddonPresets = listOf(
     ProviderPreset("Moviezz", "https://moviezz.pxxl.pro/manifest.json", null, "Manifest describes movie/anime/live-TV catalogs and streams; it indicates configuration is required. The directory listing is not a separate add-on."),
     ProviderPreset("Hyper", "https://hyper.stravo.site/local/manifest.json", null, "Manifest describes movie/series streams for supported metadata IDs. Returned streams and availability are unverified."),
     ProviderPreset("CineMax Cloud", "https://cinemaxcloud.dpdns.org/manifest.json", null, "Manifest describes movie/series/TV catalogs, metadata and streams; configuration is required."),
-    ProviderPreset("FrostStream", "https://froststream.cc/manifest.json", null, "Manifest describes movie/series/TV resources and IPTV/provider configuration."),
+    ProviderPreset("FrostStream", "https://froststream.cc/usr_b60f9a92016b6ca97471/manifest.json", null, "Configured FrostStream manifest supplied by the user; stream availability and authentication remain provider-dependent."),
     ProviderPreset("TorrentClaw", "https://torrentclaw.com/api/stremio/manifest.json", null, "Manifest declares stream and metadata resources. Its debrid/provider claims and returned links are not verified."),
-    ProviderPreset("InfiniTerra", "https://stremio.infiniterra.live/manifest.json", null, "Configurable self-hosted torrent/debrid stream add-on, according to its manifest; account and source availability vary."),
     ProviderPreset("IntroHater", "https://introhater.com/addon/manifest.json", null, "Intro-skip metadata utility; it does not provide video streams and may require configuration."),
     ProviderPreset("PosterHub", "https://posters.darshshah.xyz/manifest.json", null, "Poster/rating/catalog metadata utility; manifest says it uses MDBList and may require configuration."),
-    ProviderPreset("LooStream", "https://loostream.watcher6.de5.net/manifest.json", null, "Manifest did not respond during the initial check. MiHubX will retry automatically later."),
     ProviderPreset("Recommendr", "https://recommendr.lizaine.com/recommendr-integration/manifest.json", null, "Personalized catalog rows; profile/account setup is required."),
     ProviderPreset("OurSubX", "https://oursubx.vercel.app/manifest.json", null, "Subtitle utility; the manifest indicates configuration/API keys are required."),
     ProviderPreset("MammaMia", "https://mammamia-e5ib.onrender.com/fFNDfFNDX01GUHw=/manifest.json", null, "Manifest describes Italian movie/series/TV resources. Availability and returned links are unverified."),
