@@ -30,6 +30,7 @@ import kotlin.coroutines.resume
 internal suspend fun probeDirectSource(
     context: Context,
     choice: StreamChoice,
+    decodeFrame: Boolean = true,
     timeoutMs: Long = 4_500L,
 ): SourceTrackScan? {
     val uri = choice.playableUrl ?: return null
@@ -50,9 +51,11 @@ internal suspend fun probeDirectSource(
         var outputSurface: Surface? = null
         try {
             withContext(Dispatchers.Main.immediate) {
-                texture = SurfaceTexture(0).apply { setDefaultBufferSize(16, 16) }
-                outputSurface = Surface(checkNotNull(texture))
-                player.setVideoSurface(outputSurface)
+                if (decodeFrame) {
+                    texture = SurfaceTexture(0).apply { setDefaultBufferSize(16, 16) }
+                    outputSurface = Surface(checkNotNull(texture))
+                    player.setVideoSurface(outputSurface)
+                }
                 suspendCancellableCoroutine { continuation ->
                     val handler = Handler(Looper.getMainLooper())
                     var metadataFallback: Runnable? = null
@@ -65,7 +68,7 @@ internal suspend fun probeDirectSource(
                         if (!continuation.isActive || player.playbackState != Player.STATE_READY) return
                         val scan = scanTracks(player.currentTracks)
                         if (scan == null) return
-                        if (!scan.hasVideoTrack && scan.audioTracks.isNotEmpty()) {
+                        if (!decodeFrame || !scan.hasVideoTrack && scan.audioTracks.isNotEmpty()) {
                             finish(scan)
                         } else if (scan.hasVideoTrack && metadataFallback == null) {
                             // Give the decoder a short head start. If the source only exposes
@@ -96,7 +99,7 @@ internal suspend fun probeDirectSource(
                     player.addAnalyticsListener(analytics)
                     player.setMediaItem(MediaItem.fromUri(uri))
                     player.prepare()
-                    player.playWhenReady = true
+                    player.playWhenReady = decodeFrame
                 }
             }
         } finally {
