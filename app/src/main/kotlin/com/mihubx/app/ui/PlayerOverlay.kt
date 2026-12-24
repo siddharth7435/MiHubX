@@ -969,7 +969,7 @@ private fun createMediaSourceFactory(context: Context, choice: StreamChoice?): D
                 key.equals("host", true) || key.equals("content-length", true) ||
                 key.equals("connection", true) || key.equals("transfer-encoding", true)
             ) return@mapNotNull null
-            value.takeIf { it.length <= 4_096 && '\\r' !in it && '\\n' !in it }?.let { key to it }
+            value.takeIf { it.length <= 4_096 && '\r' !in it && '\n' !in it }?.let { key to it }
         }.toMap()
     }.getOrDefault(emptyMap())
     val http = DefaultHttpDataSource.Factory()
