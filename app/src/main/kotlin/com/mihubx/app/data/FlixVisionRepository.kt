@@ -145,7 +145,7 @@ class FlixVisionRepository(
     ): List<AddonStream> {
         val candidateTmdbId = item.tmdbId?.takeIf { it > 0 } ?: item.key.substringAfterLast(':').toLongOrNull()?.takeIf { it > 0 }
         val candidates = FlixVisionStreams.legacyCandidates(item.title, imdbId ?: item.imdbId ?: item.contentId, type, season, episode, candidateTmdbId).toMutableList()
-        val vixCandidate = candidates.firstOrNull { it.name.startsWith("FVSTREAM 3") }
+        val vixCandidate = candidates.firstOrNull { it.name.orEmpty().startsWith("FVSTREAM 3") }
         if (vixCandidate != null) {
             val resolved = ignoreSourceFailure {
                 val apiUrl = vixCandidate.url?.toHttpUrlOrNull() ?: error("FVSTREAM 3 generated an invalid API URL")
@@ -161,20 +161,20 @@ class FlixVisionRepository(
                     "FVSTREAM 3 embed source was outside the verified HTTPS host"
                 }
                 embed
-            }.getOrNull()
+            }
             val index = candidates.indexOf(vixCandidate)
             if (resolved == null) candidates.removeAt(index)
             else candidates[index] = vixCandidate.copy(url = resolved.toString(), headers = mapOf("Referer" to "https://vixsrc.to/"))
         }
 
         val mediaResults = mutableListOf<AddonStream>()
-        val search = candidates.firstOrNull { it.name.startsWith("FVSTREAM 2") }
+        val search = candidates.firstOrNull { it.name.orEmpty().startsWith("FVSTREAM 2") }
         search?.url?.let { searchUrl -> ignoreSourceFailure {
             val url = searchUrl.toHttpUrlOrNull() ?: error("FVSTREAM 2 generated an invalid search URL")
             val html = fetchText(url, "streamingunity.day", mapOf("Accept" to "text/html", "User-Agent" to FRAME_USER_AGENT), allowWww = true)
             mediaResults += FlixVisionStreams.parsePlaylistMedia(html, searchUrl, "FVSTREAM 2")
         } }
-        val xpass = candidates.firstOrNull { it.name.startsWith("FVSTREAM 7") }
+        val xpass = candidates.firstOrNull { it.name.orEmpty().startsWith("FVSTREAM 7") }
         xpass?.url?.let { route -> ignoreSourceFailure {
             val url = route.toHttpUrlOrNull() ?: error("FVSTREAM 7 generated an invalid page URL")
             val page = fetchText(url, "play.xpass.top", mapOf("Accept" to "text/html", "Referer" to "https://play.xpass.top/", "User-Agent" to FRAME_USER_AGENT))
