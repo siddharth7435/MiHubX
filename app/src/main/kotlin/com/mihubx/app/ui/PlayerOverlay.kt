@@ -606,9 +606,9 @@ fun PlayerOverlay(
                         val channels = when (format.channelCount) { 1 -> "mono"; 2 -> "stereo"; 6 -> "5.1"; 8 -> "7.1"; in 3..5 -> "${format.channelCount}ch"; else -> null }
                         val language = format.language?.takeUnless { it.equals("und", true) }
                         val atmos = format.codecs?.contains("joc", ignoreCase = true) == true || format.sampleMimeType == "audio/eac3-joc"
-                        listOfNotNull(language, channels, format.codecs?.takeIf(String::isNotBlank), if (atmos) "Atmos reported by track" else null).joinToString(" ").ifBlank { "Audio track details not reported" }
+                        listOfNotNull(language, channels, format.codecs?.takeIf { it.isNotBlank() }, if (atmos) "Atmos reported by track" else null).joinToString(" ").ifBlank { "Audio track details not reported" }
                     } ?: "Audio track not measured"
-                    val detailLine = listOfNotNull(year, measuredResolution, measuredVideoAttributes.takeIf(String::isNotBlank), measuredAudio).joinToString(" · ")
+                    val detailLine = listOfNotNull(year, measuredResolution, measuredVideoAttributes.takeIf { it.isNotBlank() }, measuredAudio).joinToString(" · ")
                     Text(detailLine, color = Color.White.copy(alpha = .78f), fontSize = 9.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     overview?.takeIf(String::isNotBlank)?.let {
                         Text(it, color = Color.White.copy(alpha = .68f), fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
