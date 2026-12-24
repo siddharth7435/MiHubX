@@ -109,6 +109,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -153,6 +154,7 @@ fun PlayerOverlay(
     sourceTrackScans: Map<String, SourceTrackScan>,
     failedSourceKeys: Set<String>,
     onSourceReady: (StreamChoice, seekable: Boolean, hasVideoTrack: Boolean) -> Boolean,
+    onSourceVideoSize: (StreamChoice, width: Int, height: Int) -> Unit,
     onCombinedReady: (video: StreamChoice, audio: StreamChoice, seekable: Boolean, hasVideoTrack: Boolean, hasAudioTrack: Boolean, hasRequestedAudio: Boolean) -> Boolean,
     onSourceFailed: (video: StreamChoice, audio: StreamChoice?, failureCategory: String, positionMs: Long) -> Unit,
     onMakeSeekable: (StreamChoice) -> Unit,
@@ -428,7 +430,20 @@ fun PlayerOverlay(
                 }
             }
         }
+        val analyticsListener = object : AnalyticsListener {
+            override fun onRenderedFirstFrame(
+                eventTime: AnalyticsListener.EventTime,
+                output: Any,
+                renderTimeMs: Long,
+            ) {
+                val size = player.videoSize
+                if (size.width > 0 && size.height > 0) {
+                    currentStream?.let { onSourceVideoSize(it, size.width, size.height) }
+                }
+            }
+        }
         player.addListener(listener)
+        player.addAnalyticsListener(analyticsListener)
         onDispose {
             val pos = player.currentPosition
             val total = player.duration
@@ -437,6 +452,7 @@ fun PlayerOverlay(
                 onProgress(progressId, pos, total)
             }
             player.removeListener(listener)
+            player.removeAnalyticsListener(analyticsListener)
             runCatching { player.release() }
         }
     }
@@ -453,8 +469,9 @@ fun PlayerOverlay(
         if (audioUrl != null) {
             val videoSource = createMediaSourceFactory(context, currentStream).createMediaSource(videoItem)
             val audioSource = createMediaSourceFactory(context, audioStream).createMediaSource(MediaItem.fromUri(audioUrl))
-            // One ExoPlayer timeline/clock drives both sources. Media3 rejects incompatible
-            // period timelines instead of silently switching to a different source.
+            // A single ExoPlayer clock drives both tracks; adjusted period offsets align their
+            // timelines. Incompatible periods fail this plan so Play Best can fall back rather
+            // than run two unsynchronized players or silently drift audio against video.
             player.setMediaSource(MergingMediaSource(true, videoSource, audioSource))
         } else {
             player.setMediaItem(videoItem)

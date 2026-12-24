@@ -48,6 +48,13 @@ class StreamAdvisoryRankerTest {
         }
     }
 
+    @Test fun recognizesCroppedCinemaDimensionsAsFourK() {
+        assertEquals(6, StreamAdvisoryRanker.rank(AddonStream(title = "3804*1608"), "Any").resolution)
+        assertEquals(VideoResolutionTier.UHD_4K, VideoResolution.classify(3804, 1608))
+        assertEquals(VideoResolutionTier.QHD, VideoResolution.classify(3440, 1440))
+        assertEquals(VideoResolutionTier.UHD_8K, VideoResolution.classify(7680, 3200))
+    }
+
     @Test fun plavioWinsOnlyWhenAdvertisedQualityIsOtherwiseEqual() {
         val plavio = StreamAdvisoryRanker.rank(AddonStream(title = "2160p 7.1 Hindi"), "PlavioHD")
         val torrentio = StreamAdvisoryRanker.rank(AddonStream(title = "2160p 7.1 Hindi"), "Torrentio")

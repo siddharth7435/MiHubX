@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mihubx.app.data.StreamChoice
 import com.mihubx.app.data.SourceTrackScan
+import com.mihubx.protocol.VideoResolution
 
 private val SelectorSurface = Color(0xFF161C25)
 private val SelectorOutline = Color(0xFF344050)
@@ -62,15 +63,12 @@ fun PlayerStreamSelector(
     fun resolutionPriority(choice: StreamChoice): Int {
         val scan = sourceTrackScans[choice.sourceKey]
         if (scan != null && !scan.hasVideoTrack) return -1
-        val height = scan?.trackHeight?.takeIf { it > 0 } ?: scan?.takeIf { it.videoDecoded }?.height
-        return when {
-            height == null -> choice.advisoryRank.resolution
-            height >= 2160 -> 6
-            height >= 1440 -> 5
-            height >= 1080 -> 4
-            height >= 720 -> 3
-            else -> 2
+        val dimensionsRank = when {
+            scan?.videoDecoded == true -> VideoResolution.classify(scan.width, scan.height).rank
+            scan != null && (scan.trackWidth > 0 || scan.trackHeight > 0) -> VideoResolution.classify(scan.trackWidth, scan.trackHeight).rank
+            else -> 0
         }
+        return dimensionsRank.takeIf { it > 0 } ?: choice.advisoryRank.resolution
     }
     val best = current ?: candidates.maxWithOrNull(
         compareBy<StreamChoice> { resolutionPriority(it) }
@@ -147,7 +145,7 @@ fun PlayerStreamSelector(
                 Text("No ${selectedLanguage.ifBlank { "language" }} source is available at ${selectedQuality.ifBlank { "this quality" }}. Choose another option.", color = Color(0xFFE8B6A9), fontSize = 11.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("PLAY BEST briefly opens eligible direct URLs muted. It ranks provider resolution claims as advisory until Media3 reports track dimensions; decoded-frame size is shown separately. Embed pages and torrents remain fallback-only, without Media3 verification. A working source is kept; failover follows only after a fatal error.",  color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                Text("PLAY BEST starts the best advertised source immediately, prefers known-seekable options, and checks up to three sources in parallel. It switches away from non-seekable or materially lower decoded quality when a better option is found. Provider claims stay advisory; decoded frames and reported track dimensions are shown separately. Separate audio/video sources use one synchronized Media3 timeline and are only paired when tracks need it.",  color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
                 SelectorPill("COMBINE", selected = false, onClick = ::combineSelected)
                 SelectorPill("PLAY BEST", selected = false, onClick = onPlayBest)
             }

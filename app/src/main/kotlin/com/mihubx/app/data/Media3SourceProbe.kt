@@ -62,7 +62,7 @@ internal suspend fun probeDirectSource(
                     fun finish(scan: SourceTrackScan?) {
                         if (!continuation.isActive) return
                         metadataFallback?.let(handler::removeCallbacks)
-                        continuation.resume(scan)
+                        continuation.resume(scan?.copy(seekable = player.isCurrentMediaItemSeekable))
                     }
                     fun inspectReadyTracks() {
                         if (!continuation.isActive || player.playbackState != Player.STATE_READY) return
@@ -164,6 +164,7 @@ private fun scanTracks(tracks: Tracks, decodedWidth: Int = 0, decodedHeight: Int
     return SourceTrackScan(
         hasVideoTrack = videoTrackPresent || decodedHeight > 0,
         videoDecoded = decodedWidth > 0 && decodedHeight > 0,
+        tracksInspected = true,
         width = if (decodedWidth > 0) decodedWidth else bestVideo?.width?.coerceAtLeast(0) ?: 0,
         height = if (decodedHeight > 0) decodedHeight else bestVideo?.height?.coerceAtLeast(0) ?: 0,
         trackWidth = bestVideo?.width?.coerceAtLeast(0) ?: 0,

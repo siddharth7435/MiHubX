@@ -161,6 +161,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 sourceTrackScans = state.details?.sourceTrackScans.orEmpty(),
                 failedSourceKeys = state.failedSourceKeys,
                 onSourceReady = viewModel::onStreamReady,
+                onSourceVideoSize = viewModel::onSourceVideoSize,
                 onCombinedReady = viewModel::onCombinedReady,
                 onSourceFailed = viewModel::onStreamFailed,
                 onMakeSeekable = viewModel::makeSourceSeekable,

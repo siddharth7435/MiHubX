@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.mihubx.app.data.StreamChoice
 import com.mihubx.app.data.SourceTrackScan
 import com.mihubx.app.data.MeasuredAudioTrack
+import com.mihubx.protocol.VideoResolution
 
 private val BrowserPanel = Color(0xFF151B24)
 private val BrowserRaised = Color(0xFF202835)
@@ -183,12 +184,13 @@ private fun StreamSourceCard(choice: StreamChoice, selected: Boolean, failed: Bo
                 }
             } else {
                 Badge(if (measured.videoDecoded) "VIDEO FRAME DECODED · AUDIO TRACKS REPORTED" else "MEDIA3 TRACK REPORT · NOT DECODED", BrowserRaised)
+                measured.seekable?.let { Badge(if (it) "MEDIA3 REPORTS SEEKABLE" else "MEDIA3 REPORTS NOT SEEKABLE", BrowserRaised) }
                 if (measured.hasVideoTrack) {
                     val reportedDimensions = if (measured.height > 0) "${measured.width.takeIf { it > 0 }?.let { "${it}×" }.orEmpty()}${measured.height}p" else "VIDEO · RESOLUTION UNKNOWN"
                     Badge(if (measured.videoDecoded) "Decoded $reportedDimensions" else "Track reports $reportedDimensions", BrowserRaised)
                     if (measured.videoDecoded && measured.trackHeight > measured.height) {
                         val trackDimensions = if (measured.trackWidth > 0) "${measured.trackWidth}×${measured.trackHeight}" else "${measured.trackHeight}p"
-                        Badge("Track reports up to ${resolutionLabel(measured.trackHeight)} · $trackDimensions", BrowserRaised)
+                        Badge("Track reports up to ${resolutionLabel(measured.trackWidth, measured.trackHeight)} · $trackDimensions", BrowserRaised)
                     }
                     measured.hdr?.let { Badge("Track reports $it", BrowserRaised) }
                     if (measured.dolbyVision) Badge("Dolby Vision · track codec", BrowserRaised)
@@ -226,31 +228,27 @@ private fun Badge(text: String, background: Color) {
     )
 }
 
-private fun resolutionLabel(height: Int): String = when {
-    height >= 4320 -> "8K UHD"
-    height >= 2160 -> "4K UHD"
-    height >= 1440 -> "1440p QHD"
-    height >= 1080 -> "1080p Full HD"
-    height >= 720 -> "720p HD"
-    height > 0 -> "SD"
-    else -> "resolution unknown"
-}
+private fun resolutionLabel(width: Int, height: Int): String = VideoResolution.classify(width, height).label
 
 internal fun sourceQuality(choice: StreamChoice, measured: SourceTrackScan? = null): String {
     if (measured != null) {
         if (!measured.hasVideoTrack) return "No video track · Media3 scan"
         val trackHeight = measured.trackHeight.takeIf { it > 0 } ?: measured.height
         val trackWidth = measured.trackWidth.takeIf { it > 0 } ?: measured.width
-        val trackTier = resolutionLabel(trackHeight)
+        val trackTier = resolutionLabel(trackWidth, trackHeight)
         val trackDimensions = if (trackWidth > 0 && trackHeight > 0) "${trackWidth}×$trackHeight" else "${trackHeight}p"
         if (!measured.videoDecoded) {
             return if (trackHeight > 0) "Track reports $trackTier · $trackDimensions · not decoded" else "Video track reported · not decoded"
         }
         val decodedHeight = measured.height
         if (decodedHeight <= 0) return "Decoded video · resolution not reported"
-        val decodedTier = resolutionLabel(decodedHeight)
+        val decodedTier = resolutionLabel(measured.width, decodedHeight)
         val decodedDimensions = if (measured.width > 0) "${measured.width}×$decodedHeight" else "${decodedHeight}p"
-        return if (trackHeight > decodedHeight) {
+        val trackPixels = trackWidth.toLong() * trackHeight
+        val decodedPixels = measured.width.toLong() * decodedHeight
+        val trackTierRank = VideoResolution.classify(trackWidth, trackHeight).rank
+        val decodedTierRank = VideoResolution.classify(measured.width, decodedHeight).rank
+        return if (trackTierRank > decodedTierRank || trackPixels > decodedPixels) {
             "Track reports up to $trackTier · frame decoded $decodedDimensions"
         } else {
             "Decoded $decodedTier · $decodedDimensions"

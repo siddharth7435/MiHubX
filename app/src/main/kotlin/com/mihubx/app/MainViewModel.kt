@@ -35,6 +35,7 @@ import com.mihubx.protocol.ManifestParseResult
 import com.mihubx.protocol.ManifestParser
 import com.mihubx.protocol.StremioRoutes
 import com.mihubx.protocol.StreamAdvisoryRank
+import com.mihubx.protocol.VideoResolution
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
@@ -69,26 +70,25 @@ private data class RankedPlayBestPair(val video: RankedPlayBestChoice, val audio
 private data class SourceProbeResult(val candidate: RankedPlayBestChoice, val scan: SourceTrackScan?)
 
 private fun resolutionPriority(candidate: RankedPlayBestChoice): Int {
-    val scan = candidate.measured
-    val observedHeight = scan?.trackHeight?.takeIf { it > 0 }
-        ?: scan?.takeIf { it.videoDecoded }?.height
-    if (observedHeight == null) return candidate.rank.resolution
-    return when {
-        observedHeight >= 4320 -> 6
-        observedHeight >= 2160 -> 6
-        observedHeight >= 1440 -> 5
-        observedHeight >= 1080 -> 4
-        observedHeight >= 720 -> 3
-        else -> 2
+    val scan = candidate.measured ?: return candidate.rank.resolution
+    val tier = if (scan.videoDecoded) {
+        VideoResolution.classify(scan.width, scan.height)
+    } else {
+        VideoResolution.classify(scan.trackWidth.takeIf { it > 0 } ?: scan.width,
+            scan.trackHeight.takeIf { it > 0 } ?: scan.height)
     }
+    return tier.rank.takeIf { tier != com.mihubx.protocol.VideoResolutionTier.UNKNOWN } ?: candidate.rank.resolution
 }
+
+private fun resolutionPixelCount(candidate: RankedPlayBestChoice): Long = candidate.measured?.let {
+    if (it.videoDecoded) it.pixelCount
+    else it.trackPixelCount.takeIf { pixels -> pixels > 0L } ?: it.width.toLong() * it.height
+} ?: 0L
 
 private fun isBetterPlayBestResolution(candidate: RankedPlayBestChoice, active: RankedPlayBestChoice): Boolean {
     val candidateRank = resolutionPriority(candidate)
     val activeRank = resolutionPriority(active)
-    val candidatePixels = candidate.measured?.let { maxOf(it.trackPixelCount, it.pixelCount) } ?: 0L
-    val activePixels = active.measured?.let { maxOf(it.trackPixelCount, it.pixelCount) } ?: 0L
-    return candidateRank > activeRank || candidateRank == activeRank && candidatePixels > activePixels
+    return candidateRank > activeRank || candidateRank == activeRank && resolutionPixelCount(candidate) > resolutionPixelCount(active)
 }
 
 private const val DEFAULT_ADDON_RETRY_DELAY_MS = 12L * 60L * 60L * 1000L
@@ -189,6 +189,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var playBestProgressiveScanActive = false
     private var pendingBestUpgrade: RankedPlayBestChoice? = null
     private var activePlayBestChoice: RankedPlayBestChoice? = null
+    private var activePlayBestPlan: PlayBestPlan? = null
+    private val playBestCandidates = linkedMapOf<String, RankedPlayBestChoice>()
+    private val playBestVisitedSources = mutableSetOf<String>()
+    private val playBestVisitedPlans = mutableSetOf<String>()
+    private val playBestWorkingPlans = mutableSetOf<String>()
+    private val playBestPlanSeekability = ConcurrentHashMap<String, Boolean>()
     private var preservePlayBestSession = false
     private var pendingResumeEntry: ContinueWatchingEntry? = null
     private val failedPlaybackSources = mutableSetOf<String>()
@@ -948,6 +954,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             if (result != null && streamRequest == streamRequestId) {
                                 measuredSourceTracks[sourceId] = result
+                                result.seekable?.let { sourceSeekability[sourceId] = it }
                                 recentSourceProbeFailures.remove(sourceId)
                                 withContext(Dispatchers.Main.immediate) {
                                     _state.update { state ->
@@ -1044,6 +1051,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playBestProgressiveScanActive = false
         pendingBestUpgrade = null
         activePlayBestChoice = null
+        activePlayBestPlan = null
+        playBestCandidates.clear()
+        playBestVisitedSources.clear()
+        playBestVisitedPlans.clear()
+        playBestWorkingPlans.clear()
+        playBestPlanSeekability.clear()
     }
 
     fun playBestStream() = startPlayBest(resetFailedHistory = true)
@@ -1068,7 +1081,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 playbackStarting = true,
-                playbackStatus = "Probing up to 3 sources at once. The first working source will start immediately while scanning continues…",
+                playbackStatus = "Starting the best advertised source now; checking seekability and playback quality while scanning up to 3 sources…",
                 playbackProgress = null,
                 toast = null,
             )
@@ -1093,7 +1106,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             fun sortCandidates(values: List<RankedPlayBestChoice>) = values.sortedWith(
-                compareByDescending<RankedPlayBestChoice>(::resolutionPriority)
+                compareBy<RankedPlayBestChoice> {
+                    if (it.choice.isNativeEmbed) 2 else seekabilityOrder(
+                        sourceSeekability[it.choice.sourceIdentity()] ?: it.measured?.seekable,
+                    )
+                }
+                    .thenByDescending(::resolutionPriority)
                     .thenBy { it.choice.sourceKey in previouslyFailedKeys }
                     .thenBy { when {
                         it.measured?.videoDecoded == true -> 0
@@ -1102,8 +1120,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.measured != null -> 3
                         else -> 4
                     } }
-                    .thenByDescending { it.measured?.let { scan -> maxOf(scan.trackPixelCount, scan.pixelCount) } ?: 0L }
-                    .thenBy { seekabilityOrder(sourceSeekability[it.choice.sourceIdentity()]) }
+                    .thenByDescending(::resolutionPixelCount)
                     .thenBy { providerPriority(it.choice.providerName) }
                     .thenByDescending { it.rank }
                     .thenByDescending { it.direct },
@@ -1128,6 +1145,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var candidates = sortCandidates(rawCandidates.map { candidate ->
                 candidate.copy(measured = measuredSourceTracks[candidate.choice.sourceIdentity()])
             })
+            playBestCandidates.clear()
+            candidates.forEach { playBestCandidates[it.choice.sourceIdentity()] = it }
             var fallbackPlans = makeFallbackPlans(candidates)
             val playbackStarted = AtomicBoolean(false)
             fun startProgressiveChoice(candidate: RankedPlayBestChoice) {
@@ -1137,6 +1156,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val existingIndex = fallbackPlans.indexOfFirst { it.video.sourceIdentity() == choice.sourceIdentity() }
                 if (existingIndex < 0) fallbackPlans = listOf(PlayBestPlan(choice)) + fallbackPlans
                 val selectedIndex = if (existingIndex < 0) 0 else existingIndex
+                activePlayBestPlan = PlayBestPlan(choice)
+                playBestVisitedPlans += playBestPlanIdentity(choice, null)
+                playBestVisitedSources += choice.sourceIdentity()
                 playBestPlans = fallbackPlans
                 playBestPlanIndex = selectedIndex + 1
                 playBestSessionActive = true
@@ -1155,11 +1177,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            // Reuse a previously frame-decoded source immediately instead of making the user
-            // wait for another complete scan. New candidates are then checked as results arrive.
-            candidates.firstOrNull {
-                it.measured?.videoDecoded == true && it.choice.sourceKey !in previouslyFailedKeys
-            }?.let(::startProgressiveChoice)
+            // Do not hold playback for preflight: start the best advertised/known-seekable option,
+            // then let probes and the real player correct provider claims as evidence arrives.
+            fallbackPlans.firstOrNull()?.video?.let { choice ->
+                candidates.firstOrNull { it.choice.sourceIdentity() == choice.sourceIdentity() }?.let(::startProgressiveChoice)
+            }
 
             val probeCompleted = AtomicInteger(0)
             val initialDecodeIds = toProbe.take(MAX_SIMULTANEOUS_SOURCE_PROBES)
@@ -1169,7 +1191,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (toProbe.isNotEmpty()) {
                 _state.update { stateNow -> stateNow.copy(
                     playbackStatus = if (playbackStarted.get()) stateNow.playbackStatus
-                        else "Probing up to 3 eligible direct sources at once; first decoded source starts immediately.",
+                        else "Playing the best advertised source while checking up to 3 candidates for seekability and actual tracks.",
                 ) }
                 val resultChannel = Channel<SourceProbeResult>(Channel.UNLIMITED)
                 supervisorScope {
@@ -1212,6 +1234,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 result = SourceProbeResult(candidate, decoded)
                             }
                         }
+                        val previousActive = activePlayBestChoice
+                        val previousScan = previousActive?.takeIf {
+                            it.choice.sourceIdentity() == sourceId
+                        }?.measured
+                        val incomingScan = candidate.measured
+                        if (previousScan?.videoDecoded == true && incomingScan?.videoDecoded != true) {
+                            candidate = candidate.copy(measured = previousScan.copy(
+                                tracksInspected = incomingScan?.tracksInspected ?: previousScan.tracksInspected,
+                                seekable = incomingScan?.seekable ?: previousScan.seekable,
+                                trackWidth = incomingScan?.trackWidth?.takeIf { it > 0 } ?: previousScan.trackWidth,
+                                trackHeight = incomingScan?.trackHeight?.takeIf { it > 0 } ?: previousScan.trackHeight,
+                                audioTracks = incomingScan?.audioTracks?.takeIf { it.isNotEmpty() } ?: previousScan.audioTracks,
+                            ))
+                            result = SourceProbeResult(candidate, candidate.measured)
+                        }
                         val choice = candidate.choice
                         val completed = probeCompleted.incrementAndGet()
                         if (sourceId in initialDecodeIds) {
@@ -1220,9 +1257,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         if (result.scan != null) {
                             measuredSourceTracks[sourceId] = result.scan
+                            result.scan.seekable?.let { sourceSeekability[sourceId] = it }
                             recentSourceProbeFailures.remove(sourceId)
                         } else {
                             recentSourceProbeFailures[sourceId] = System.currentTimeMillis()
+                        }
+                        playBestCandidates[sourceId] = candidate
+                        if (activePlayBestChoice?.choice?.sourceIdentity() == sourceId) {
+                            activePlayBestChoice = candidate
                         }
                         if (scanGeneration == playBestScanGeneration) {
                             _state.update { stateNow ->
@@ -1237,9 +1279,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             }
                         }
-                        if (result.scan?.videoDecoded == true) {
-                            if (!playbackStarted.get()) startProgressiveChoice(result.candidate)
-                            else considerPlayBestUpgrade(result.candidate)
+                        if (!playbackStarted.get() && result.scan?.videoDecoded == true) {
+                            startProgressiveChoice(result.candidate)
+                        } else if (playbackStarted.get()) {
+                            considerPlayBestUpgrade(candidate)
                         }
                         if (!playbackStarted.get() && initialDecodeIds.isNotEmpty() && initialCompleted >= initialDecodeIds.size) {
                             val firstTrackFallback = initialDecodeResults.values
@@ -1264,12 +1307,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             candidates = sortCandidates(rawCandidates.map { candidate ->
                 candidate.copy(measured = measuredSourceTracks[candidate.choice.sourceIdentity()])
             })
+            playBestCandidates.clear()
+            candidates.forEach { playBestCandidates[it.choice.sourceIdentity()] = it }
             playBestScannedCount = candidates.size
             val eligibleIds = priorityDirectChoices.mapTo(mutableSetOf()) { it.choice.sourceIdentity() }
             val eligibleCandidates = candidates.filter { it.choice.sourceIdentity() in eligibleIds }
             val decodedVideos = eligibleCandidates.count { it.measured?.videoDecoded == true }
             val reportedVideoTracks = eligibleCandidates.count { it.measured?.hasVideoTrack == true }
-            val reported4kTracks = eligibleCandidates.count { (it.measured?.trackHeight ?: 0) >= 2160 }
+            val reported4kTracks = eligibleCandidates.count {
+                VideoResolution.classify(
+                    it.measured?.trackWidth?.takeIf { width -> width > 0 } ?: (it.measured?.width ?: 0),
+                    it.measured?.trackHeight?.takeIf { height -> height > 0 } ?: (it.measured?.height ?: 0),
+                ).rank >= 6
+            }
             val reportedAudioTracks = eligibleCandidates.count { it.measured?.audioTracks?.isNotEmpty() == true }
             if (candidates.isEmpty()) {
                 playBestResumePositionMs = null
@@ -1287,7 +1337,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             if (!playbackStarted.get()) {
-                _state.update { it.copy(playbackStatus = "Media3 scanned ${priorityDirectChoices.size} eligible direct URLs (unlisted, 4K+, and 1080p only): decoded real frames from $decodedVideos; $reported4kTracks source tracks report 4K+ and $reportedAudioTracks report audio. 4K+ ranks first; track-only results are explicitly unverified fallbacks.") }
+                _state.update { it.copy(playbackStatus = "Media3 scanned ${priorityDirectChoices.size} eligible direct URLs (unlisted, 4K+, and 1080p only): decoded real frames from $decodedVideos; $reported4kTracks source tracks report 4K+ and $reportedAudioTracks report audio. Seekability ranks first; decoded dimensions refine the advertised quality, and track-only results remain explicitly unverified.") }
             }
             val plans = withContext(Dispatchers.IO) {
                 // Separate-source combinations are formed only from Media3-confirmed video-only
@@ -1298,27 +1348,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .take(MAX_PLAY_BEST_PAIR_CANDIDATES)
                     .toList()
                 val audioCandidates = candidates.asSequence()
-                    .filter { it.measured?.let { scan -> !scan.hasVideoTrack && scan.audioTracks.isNotEmpty() } == true }
+                    .filter { it.measured?.let { scan -> scan.tracksInspected && !scan.hasVideoTrack && scan.audioTracks.isNotEmpty() } == true }
                     .take(MAX_PLAY_BEST_PAIR_CANDIDATES)
                     .toList()
                 val preferredAudioLanguage = getApplication<Application>()
                     .getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE)
                     .getString("audio_language", null)
+                fun videoNeedsSeparateAudio(video: RankedPlayBestChoice): Boolean {
+                    val scan = video.measured ?: return false
+                    if (!scan.tracksInspected) return false
+                    val tracks = scan.audioTracks
+                    if (tracks.isEmpty()) return true
+                    val requested = preferredAudioLanguage?.lowercase()?.take(2) ?: return false
+                    return tracks.none { track ->
+                        val language = track.language?.lowercase().orEmpty()
+                        val normalized = when {
+                            language.startsWith("hin") -> "hi"
+                            language.startsWith("eng") -> "en"
+                            else -> language.take(2)
+                        }
+                        normalized == requested
+                    }
+                }
                 val pairs = videoCandidates.flatMap { video -> audioCandidates.mapNotNull { audio ->
                     val videoChoice = video.choice
                     val audioChoice = audio.choice
                     val torrentCount = listOf(video, audio).count { !it.direct && it.choice.torrentPlayable }
-                    if (videoChoice.sourceIdentity() == audioChoice.sourceIdentity() || videoChoice.type != audioChoice.type || videoChoice.mediaId != audioChoice.mediaId || torrentCount > 0) {
+                    if (!videoNeedsSeparateAudio(video) || videoChoice.sourceIdentity() == audioChoice.sourceIdentity() ||
+                        videoChoice.type != audioChoice.type || videoChoice.mediaId != audioChoice.mediaId || torrentCount > 0) {
                         null
                     } else {
                         RankedPlayBestPair(video, audio)
                     }
                 } }.distinctBy { "${it.video.choice.sourceIdentity()}|${it.audio.choice.sourceIdentity()}" }.sortedWith(
-                    compareByDescending<RankedPlayBestPair> { resolutionPriority(it.video) }
+                    compareBy<RankedPlayBestPair> {
+                        listOf(it.video, it.audio).count { source ->
+                            (sourceSeekability[source.choice.sourceIdentity()] ?: source.measured?.seekable) == false
+                        }
+                    }
+                        .thenBy { listOf(it.video, it.audio).count { source ->
+                            sourceSeekability[source.choice.sourceIdentity()] == null && source.measured?.seekable == null
+                        } }
+                        .thenByDescending { resolutionPriority(it.video) }
                         .thenBy { listOf(it.video.choice, it.audio.choice).count { source -> source.sourceKey in previouslyFailedKeys } }
-                        .thenBy { seekabilityOrder(sourceSeekability[it.video.choice.sourceIdentity()]) + seekabilityOrder(sourceSeekability[it.audio.choice.sourceIdentity()]) }
                         .thenBy { minOf(providerPriority(it.video.choice.providerName), providerPriority(it.audio.choice.providerName)) }
-                        .thenByDescending { it.video.measured?.let { scan -> maxOf(scan.trackPixelCount, scan.pixelCount) } ?: 0L }
+                        .thenByDescending { resolutionPixelCount(it.video) }
                         .thenByDescending { it.audio.measured?.measuredAudioRank(preferredAudioLanguage) ?: 0 }
                         .thenByDescending { it.video.rank.provider },
                 ).map { PlayBestPlan(it.video.choice, it.audio.choice) }
@@ -1336,9 +1410,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .map { PlayBestPlan(it.choice) }
                     .toList()
                 val rankedBySource = candidates.associateBy { it.choice.sourceIdentity() }
+                fun planSeekability(value: StreamChoice): Boolean? =
+                    if (value.isNativeEmbed) false
+                    else sourceSeekability[value.sourceIdentity()] ?: rankedBySource[value.sourceIdentity()]?.measured?.seekable
+                fun planSeekabilityValues(plan: PlayBestPlan): List<Boolean?> {
+                    playBestPlanSeekability[playBestPlanIdentity(plan.video, plan.audio)]?.let { return listOf(it) }
+                    return listOfNotNull(plan.video, plan.audio).map(::planSeekability)
+                }
                 val rankedPlans = (pairs.take(MAX_PLAY_BEST_PAIR_HEADSTART) + singles + pairs.drop(MAX_PLAY_BEST_PAIR_HEADSTART))
                     .sortedWith(
-                        compareByDescending<PlayBestPlan> { plan ->
+                        compareBy<PlayBestPlan> { plan -> planSeekabilityValues(plan).count { it == false } }
+                            .thenBy { plan -> planSeekabilityValues(plan).count { it == null } }
+                            .thenByDescending { plan ->
                             rankedBySource[plan.video.sourceIdentity()]?.let(::resolutionPriority) ?: plan.video.advisoryRank.resolution
                         }.thenBy { plan ->
                             listOfNotNull(plan.video, plan.audio).count { it.sourceKey in previouslyFailedKeys }
@@ -1352,9 +1435,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (requestId != playbackRequestId && !playbackStarted.get()) return@withContext
                 if (scanGeneration != playBestScanGeneration) return@withContext
                 playBestScanJob = null
-                if (plans.isEmpty()) {
+                if (plans.isEmpty() && playbackStarted.get()) {
+                    playBestProgressiveScanActive = false
+                    _state.update { it.copy(toast = "The scan found no additional compatible track plan; keeping the source already playing.") }
+                } else if (plans.isEmpty()) {
                     playBestSessionActive = false
                     playBestResumePositionMs = null
+                    playBestProgressiveScanActive = false
                     _state.update { it.copy(playbackStarting = false, playbackStatus = null, playbackProgress = null, toast = "All ${candidates.size} playable sources were ranked, but none formed a compatible video/audio plan. Choose a source manually or refresh results.") }
                     resumeSourceQualityScan()
                 } else {
@@ -1363,6 +1450,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     playBestSessionActive = true
                     playBestProgressiveScanActive = false
                     if (playbackStarted.get()) {
+                        activePlayBestPlan?.let { activePlan ->
+                            val activeIndex = plans.indexOfFirst {
+                                playBestPlanIdentity(it.video, it.audio) == playBestPlanIdentity(activePlan.video, activePlan.audio)
+                            }
+                            if (activeIndex >= 0) playBestPlanIndex = activeIndex + 1
+                        }
                         // Keep the live source untouched; the completed ranking only refreshes
                         // failover options. A superior frame-decoded source may already be queued.
                         applyPendingPlayBestUpgrade()
@@ -1375,14 +1468,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun considerPlayBestUpgrade(candidate: RankedPlayBestChoice) {
-        if (!playBestSessionActive || !playBestProgressiveScanActive || candidate.measured?.videoDecoded != true) return
+        if (!playBestSessionActive) return
         val active = activePlayBestChoice ?: return
-        if (!isBetterPlayBestResolution(candidate, active)) return
+        val activeSeekability = active.measured?.seekable ?: sourceSeekability[active.choice.sourceIdentity()]
+        if (activeSeekability == false && switchToBestPlayBestAlternative(active.choice, requireBetterQuality = false)) return
+        val candidateSeekability = candidate.measured?.seekable ?: sourceSeekability[candidate.choice.sourceIdentity()]
+        if (candidate.choice.sourceIdentity() == active.choice.sourceIdentity() ||
+            candidate.choice.sourceIdentity() in playBestVisitedSources || candidateSeekability == false ||
+            activeSeekability == true && candidateSeekability != true ||
+            candidate.measured?.videoDecoded != true || !isBetterPlayBestResolution(candidate, active)) return
         val queued = pendingBestUpgrade
-        if (queued == null || isBetterPlayBestResolution(candidate, queued)) {
-            pendingBestUpgrade = candidate
-        }
+        if (queued == null || isBetterPlayBestResolution(candidate, queued)) pendingBestUpgrade = candidate
         applyPendingPlayBestUpgrade()
+    }
+
+    private fun switchToBestPlayBestAlternative(currentChoice: StreamChoice, requireBetterQuality: Boolean): Boolean {
+        if (!playBestSessionActive || _state.value.playbackStarting || _state.value.playerUrl == null) return false
+        if (_state.value.playerStream?.sourceIdentity() != currentChoice.sourceIdentity()) return false
+        val active = activePlayBestChoice
+        val currentRank = active?.let(::resolutionPriority) ?: currentChoice.advisoryRank.resolution
+        val activeAudioId = _state.value.playerAudioStream?.sourceIdentity()
+        val plans = playBestPlans.withIndex()
+            .filter { (_, plan) ->
+                val isSamePlan = plan.video.sourceIdentity() == currentChoice.sourceIdentity() &&
+                    plan.audio?.sourceIdentity() == activeAudioId
+                val videoScan = playBestCandidates[plan.video.sourceIdentity()]?.measured
+                val audioScan = plan.audio?.let { playBestCandidates[it.sourceIdentity()]?.measured }
+                !isSamePlan &&
+                    videoScan?.let { it.tracksInspected && !it.hasVideoTrack } != true &&
+                    audioScan?.let { it.tracksInspected && it.audioTracks.isEmpty() } != true &&
+                    playBestPlanIdentity(plan.video, plan.audio) !in playBestVisitedPlans &&
+                    listOfNotNull(plan.video, plan.audio).none { it.sourceIdentity() in failedPlaybackSources } &&
+                    (!requireBetterQuality || playBestCandidates[plan.video.sourceIdentity()]?.let(::resolutionPriority)
+                        ?.let { it > currentRank } == true)
+            }
+            .sortedWith(
+                compareBy<IndexedValue<PlayBestPlan>> { (_, plan) ->
+                    playBestPlanSeekability[playBestPlanIdentity(plan.video, plan.audio)]?.let { if (it) 0 else 1 }
+                        ?: listOfNotNull(plan.video, plan.audio).count { choice ->
+                            choice.isNativeEmbed || (sourceSeekability[choice.sourceIdentity()]
+                                ?: playBestCandidates[choice.sourceIdentity()]?.measured?.seekable) == false
+                        }
+                }.thenBy { (_, plan) ->
+                    if (playBestPlanSeekability.containsKey(playBestPlanIdentity(plan.video, plan.audio))) 0
+                    else listOfNotNull(plan.video, plan.audio).count { choice ->
+                        !choice.isNativeEmbed && sourceSeekability[choice.sourceIdentity()] == null &&
+                            playBestCandidates[choice.sourceIdentity()]?.measured?.seekable == null
+                    }
+                }.thenByDescending { (_, plan) ->
+                    playBestCandidates[plan.video.sourceIdentity()]?.let(::resolutionPriority)
+                        ?: plan.video.advisoryRank.resolution
+                }.thenByDescending { (_, plan) ->
+                    playBestCandidates[plan.video.sourceIdentity()]?.let(::resolutionPixelCount) ?: 0L
+                }.thenByDescending { (_, plan) ->
+                    plan.audio?.let { playBestCandidates[it.sourceIdentity()]?.measured?.audioTracks?.size } ?: 0
+                },
+            )
+        val selected = plans.firstOrNull() ?: return false
+        val planIndex = selected.index
+        val plan = selected.value
+        val position = _state.value.playerResumePositionMs ?: playBestResumePositionMs
+        val ranked = playBestCandidates[plan.video.sourceIdentity()] ?: RankedPlayBestChoice(
+            plan.video, plan.video.advisoryRank, plan.video.playableUrl != null && !plan.video.isNativeEmbed,
+        )
+        activePlayBestChoice = ranked
+        activePlayBestPlan = plan
+        pendingBestUpgrade = null
+        playBestResumePositionMs = position
+        playBestPlanIndex = maxOf(playBestPlanIndex, planIndex + 1)
+        playBestVisitedPlans += playBestPlanIdentity(plan.video, plan.audio)
+        listOfNotNull(plan.video, plan.audio).forEach { playBestVisitedSources += it.sourceIdentity() }
+        playBestAttemptsStarted++
+        preservePlayBestSession = true
+        try {
+            if (plan.audio != null) playCombined(plan.video, plan.audio, position) else play(plan.video, position)
+        } finally {
+            preservePlayBestSession = false
+        }
+        return true
     }
 
     private fun applyPendingPlayBestUpgrade() {
@@ -1395,6 +1558,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val position = current.playerResumePositionMs ?: playBestResumePositionMs
         pendingBestUpgrade = null
         activePlayBestChoice = candidate
+        activePlayBestPlan = PlayBestPlan(candidate.choice)
+        playBestVisitedPlans += playBestPlanIdentity(candidate.choice, null)
+        playBestVisitedSources += candidate.choice.sourceIdentity()
         playBestResumePositionMs = position
         playBestAttemptsStarted++
         preservePlayBestSession = true
@@ -1405,36 +1571,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onSourceVideoSize(choice: StreamChoice, width: Int, height: Int) {
+        if (width <= 0 || height <= 0 || !playBestSessionActive ||
+            _state.value.playerStream?.sourceIdentity() != choice.sourceIdentity()) return
+        val active = activePlayBestChoice ?: return
+        if (active.choice.sourceIdentity() != choice.sourceIdentity()) return
+        val existing = active.measured
+        val updated = (existing ?: SourceTrackScan(hasVideoTrack = true)).copy(
+            hasVideoTrack = true,
+            videoDecoded = true,
+            seekable = sourceSeekability[choice.sourceIdentity()] ?: existing?.seekable,
+            width = width,
+            height = height,
+        )
+        val observed = active.copy(measured = updated)
+        activePlayBestChoice = observed
+        playBestCandidates[choice.sourceIdentity()] = observed
+        measuredSourceTracks[choice.sourceIdentity()] = updated
+        _state.update { state ->
+            state.copy(details = state.details?.let { detail ->
+                detail.copy(sourceTrackScans = detail.sourceTrackScans + (choice.sourceKey to updated))
+            })
+        }
+        val misreportedQuality = resolutionPriority(observed) < active.rank.resolution
+        if (misreportedQuality && switchToBestPlayBestAlternative(choice, requireBetterQuality = true)) return
+        playBestCandidates.values
+            .asSequence()
+            .filter { it.choice.sourceIdentity() != choice.sourceIdentity() && it.measured?.videoDecoded == true }
+            .sortedWith(compareByDescending<RankedPlayBestChoice>(::resolutionPriority))
+            .firstOrNull { isBetterPlayBestResolution(it, observed) }
+            ?.let(::considerPlayBestUpgrade)
+    }
+
     private fun advancePlayBestPlan(reason: String? = null) {
         if (!playBestSessionActive) return
-        if (playBestPlanIndex >= playBestPlans.size) {
-            playBestSessionActive = false
-            playBestPlans = emptyList()
-            playBestResumePositionMs = null
-            _state.update {
-                it.copy(
-                    playerUrl = null, playerStream = null, playerAudioStream = null, playerAudioUrl = null,
-                    playerSubtitles = emptyList(), playbackStarting = false, playbackStatus = null,
-                    playbackProgress = null,
-                    toast = "Ranked $playBestScannedCount playable sources and tried $playBestAttemptsStarted startup options. None exposed a usable video track. Choose another result manually or refresh sources.${reason?.let { text -> " Last issue: ${text.take(100)}" }.orEmpty()}",
-                )
-            }
-            resumeSourceQualityScan()
-            return
-        }
         var plan: PlayBestPlan? = null
+        fun canAttempt(candidate: PlayBestPlan): Boolean {
+            val videoScan = playBestCandidates[candidate.video.sourceIdentity()]?.measured
+            val audioScan = candidate.audio?.let { playBestCandidates[it.sourceIdentity()]?.measured }
+            val incompatibleTracks = videoScan?.let { it.tracksInspected && !it.hasVideoTrack } == true ||
+                audioScan?.let { it.tracksInspected && it.audioTracks.isEmpty() } == true
+            return !incompatibleTracks && listOfNotNull(candidate.video, candidate.audio)
+                .none { it.sourceIdentity() in failedPlaybackSources }
+        }
         while (playBestPlanIndex < playBestPlans.size && plan == null) {
             val candidate = playBestPlans[playBestPlanIndex++]
-            val attemptedSources = listOfNotNull(candidate.video, candidate.audio)
-            if (attemptedSources.none { it.sourceIdentity() in failedPlaybackSources }) plan = candidate
+            if (playBestPlanIdentity(candidate.video, candidate.audio) !in playBestVisitedPlans && canAttempt(candidate)) plan = candidate
         }
         if (plan == null) {
-            playBestPlanIndex = playBestPlans.size
-            advancePlayBestPlan(reason)
-            return
+            val remaining = playBestPlans.withIndex().firstOrNull { (_, candidate) ->
+                playBestPlanIdentity(candidate.video, candidate.audio) !in playBestVisitedPlans && canAttempt(candidate)
+            }
+            if (remaining != null) {
+                plan = remaining.value
+                playBestPlanIndex = remaining.index + 1
+            }
+        }
+        if (plan == null) {
+            val workingFallback = playBestPlans.withIndex().firstOrNull { (_, candidate) ->
+                playBestPlanIdentity(candidate.video, candidate.audio) in playBestWorkingPlans && canAttempt(candidate)
+            }
+            if (workingFallback != null) {
+                plan = workingFallback.value
+                playBestPlanIndex = workingFallback.index + 1
+            } else {
+                playBestSessionActive = false
+                playBestPlans = emptyList()
+                playBestResumePositionMs = null
+                activePlayBestChoice = null
+                activePlayBestPlan = null
+                _state.update {
+                    it.copy(
+                        playerUrl = null, playerStream = null, playerAudioStream = null, playerAudioUrl = null,
+                        playerSubtitles = emptyList(), playbackStarting = false, playbackStatus = null,
+                        playbackProgress = null,
+                        toast = "Ranked $playBestScannedCount playable sources and tried $playBestAttemptsStarted startup options. None exposed a usable video track. Choose another result manually or refresh sources.${reason?.let { text -> " Last issue: ${text.take(100)}" }.orEmpty()}",
+                    )
+                }
+                resumeSourceQualityScan()
+                return
+            }
         }
         val selectedPlan = checkNotNull(plan)
-        activePlayBestChoice = null
+        activePlayBestChoice = playBestCandidates[selectedPlan.video.sourceIdentity()] ?: RankedPlayBestChoice(
+            selectedPlan.video, selectedPlan.video.advisoryRank, selectedPlan.video.playableUrl != null && !selectedPlan.video.isNativeEmbed,
+        )
+        activePlayBestPlan = selectedPlan
+        playBestVisitedPlans += playBestPlanIdentity(selectedPlan.video, selectedPlan.audio)
+        listOfNotNull(selectedPlan.video, selectedPlan.audio).forEach { playBestVisitedSources += it.sourceIdentity() }
         pendingBestUpgrade = null
         playBestAttemptsStarted++
         _state.update {
@@ -1764,8 +1988,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return false
         }
         sourceSeekability[choice.sourceIdentity()] = seekable
-        if (!seekable && choice.playableUrl != null) _state.update { it.copy(toast = "This source is not seekable. Playback can continue, or choose MAKE SEEKABLE for a local copy.") }
-        else if (!seekable) _state.update { it.copy(toast = "This torrent endpoint is not seekable; playback can continue from its current position.") }
+        val singlePlanKey = playBestPlanIdentity(choice, null)
+        playBestPlanSeekability[singlePlanKey] = seekable
+        if (playBestSessionActive) playBestWorkingPlans += singlePlanKey
+        activePlayBestChoice?.takeIf { it.choice.sourceIdentity() == choice.sourceIdentity() }?.let { active ->
+            val updated = active.measured?.copy(seekable = seekable)
+            activePlayBestChoice = active.copy(measured = updated)
+            if (updated != null) {
+                playBestCandidates[choice.sourceIdentity()] = active.copy(measured = updated)
+                measuredSourceTracks[choice.sourceIdentity()] = updated
+                _state.update { state -> state.copy(details = state.details?.let { detail ->
+                    detail.copy(sourceTrackScans = detail.sourceTrackScans + (choice.sourceKey to updated))
+                }) }
+            }
+        }
+        if (!seekable && playBestSessionActive && switchToBestPlayBestAlternative(choice, requireBetterQuality = false)) {
+            _state.update { it.copy(toast = "This source is not seekable; switching to the best remaining seekable option…") }
+            return true
+        }
+        if (!seekable && choice.playableUrl != null) _state.update { it.copy(toast = "No better seekable source is available yet. Playback continues; another source will be preferred if the scan finds one.") }
+        else if (!seekable) _state.update { it.copy(toast = "No seekable alternative is available yet. The torrent cannot seek, but playback can continue from its current position.") }
         return true
     }
 
@@ -1792,10 +2034,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             recoverAfterPlaybackFailure(current.playerResumePositionMs, rejection)
             return false
         }
-        sourceSeekability[videoChoice.sourceIdentity()] = seekable
-        sourceSeekability[audioChoice.sourceIdentity()] = seekable
+        val combinedPlanKey = playBestPlanIdentity(videoChoice, audioChoice)
+        playBestPlanSeekability[combinedPlanKey] = seekable
+        if (playBestSessionActive) playBestWorkingPlans += combinedPlanKey
+        if (!seekable && playBestSessionActive && switchToBestPlayBestAlternative(videoChoice, requireBetterQuality = false)) {
+            _state.update { it.copy(toast = "The combined sources cannot seek; switching to a seekable synchronized option…") }
+            return true
+        }
         if (!seekable) {
-            _state.update { it.copy(toast = "Combined video/audio playback is ready, but one input cannot seek. Playback starts at the beginning.") }
+            _state.update { it.copy(toast = "No seekable synchronized alternative is available yet. Playback continues from the beginning.") }
         }
         return true
     }
@@ -1819,6 +2066,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun StreamChoice.sourceIdentity(): String = sourceKey
+
+    private fun playBestPlanIdentity(video: StreamChoice, audio: StreamChoice?): String =
+        "${video.sourceIdentity()}|${audio?.sourceIdentity().orEmpty()}"
 
     private fun StreamChoice.resumeFingerprint(): String? {
         val value = torrentInfoHash?.lowercase() ?: playableUrl ?: return null

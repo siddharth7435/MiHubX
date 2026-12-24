@@ -25,7 +25,7 @@ object StreamAdvisoryRanker {
         val filename = runCatching { stream.behaviorHints?.get("filename")?.asString }.getOrNull()
         val advertised = listOfNotNull(stream.name, stream.title, stream.description, filename).joinToString(" ")
         val text = advertised.lowercase()
-        val resolution = when {
+        val labeledResolution = when {
             Regex("(?<![a-z0-9])(?:4320\\s*p?|7680\\s*[x×]\\s*4320|8\\s*k|2160\\s*p?|3840\\s*[x×]\\s*2160|4\\s*k|ultra[ -]*hd|uhd)(?![a-z0-9])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 6
             Regex("(?<!\\d)(1440\\s*p?|2560\\s*[x×]\\s*1440|2\\s*k)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 5
             Regex("(?<!\\d)(1080\\s*[pi]?|fhd|full\\s*hd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 4
@@ -33,6 +33,7 @@ object StreamAdvisoryRanker {
             Regex("(?<!\\d)(576\\s*p|480\\s*p|sd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 2
             else -> 0
         }
+        val resolution = maxOf(labeledResolution, VideoResolution.advertisedRank(advertised))
         val audio = when {
             Regex("\\batmos\\b|dolby\\s*atmos", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 5
             Regex("\\b7\\s*[.]?1\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 4

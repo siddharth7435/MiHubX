@@ -45,6 +45,10 @@ data class MeasuredAudioTrack(
 data class SourceTrackScan(
     val hasVideoTrack: Boolean,
     val videoDecoded: Boolean = false,
+    /** True when Media3's supported-track inventory was inspected; false for frame-only reports. */
+    val tracksInspected: Boolean = false,
+    /** Media3's runtime seekability report for this source, if it was probed. */
+    val seekable: Boolean? = null,
     /** Decoded output dimensions, or a best-track fallback when no frame was decoded. */
     val width: Int = 0,
     val height: Int = 0,
