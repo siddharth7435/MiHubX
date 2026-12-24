@@ -107,17 +107,15 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.mihubx.app.data.StreamChoice
+import com.mihubx.app.data.SourceTrackScan
+import com.mihubx.app.data.createMediaSourceFactory
 import com.mihubx.app.data.SubtitleDelayRenderersFactory
 import com.mihubx.protocol.AddonSubtitle
 import kotlinx.coroutines.delay
@@ -152,6 +150,7 @@ fun PlayerOverlay(
     resumePositionMs: Long?,
     streamChoices: List<StreamChoice>,
     currentStream: StreamChoice?,
+    sourceTrackScans: Map<String, SourceTrackScan>,
     failedSourceKeys: Set<String>,
     onSourceReady: (StreamChoice, seekable: Boolean, hasVideoTrack: Boolean) -> Boolean,
     onCombinedReady: (video: StreamChoice, audio: StreamChoice, seekable: Boolean, hasVideoTrack: Boolean, hasAudioTrack: Boolean, hasRequestedAudio: Boolean) -> Boolean,
@@ -590,24 +589,36 @@ fun PlayerOverlay(
                     Text("PAUSED", color = PlayerGold, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                     Spacer(Modifier.height(4.dp))
                     Text(title, color = Color.White, fontSize = if (compact) 13.sp else 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    val measuredResolution = selectedVideo?.let { format ->
-                        if (format.height > 0) "${format.width.takeIf { it > 0 }?.let { "${it}×" }.orEmpty()}${format.height}p measured"
-                        else "Video resolution not reported"
-                    } ?: "Video track not measured"
+                    val outputSize = player.videoSize
+                    val trackDimensions = selectedVideo?.takeIf { it.height > 0 }?.let { format ->
+                        "${format.width.takeIf { it > 0 }?.let { "${it}×" }.orEmpty()}${format.height}p"
+                    }
+                    val measuredResolution = if (outputSize.width > 0 && outputSize.height > 0) {
+                        "Decoded output ${outputSize.width}×${outputSize.height}"
+                    } else {
+                        trackDimensions?.let { "Track reports $it · decoded output size unavailable" } ?: "Decoded output size not reported"
+                    }
                     val selectedAudio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { group ->
                         (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it) }
                     }.firstOrNull()
                     val measuredVideoAttributes = selectedVideo?.let { format ->
                         val codecs = format.codecs.orEmpty()
                         val dolbyVision = codecs.contains("dvhe", true) || codecs.contains("dvh1", true) || format.sampleMimeType?.contains("dolby-vision", true) == true
-                        listOfNotNull(if (dolbyVision) "Dolby Vision reported by track" else null, hdrLabel?.let { "$it measured" }).joinToString(" · ")
+                        val stereo3D = when (format.stereoMode) {
+                            C.STEREO_MODE_TOP_BOTTOM -> "3D top/bottom reported by track"
+                            C.STEREO_MODE_LEFT_RIGHT -> "3D left/right reported by track"
+                            C.STEREO_MODE_INTERLEAVED_LEFT_PRIMARY -> "3D interleaved left-first reported by track"
+                            C.STEREO_MODE_INTERLEAVED_RIGHT_PRIMARY -> "3D interleaved right-first reported by track"
+                            else -> null
+                        }
+                        listOfNotNull(if (dolbyVision) "Dolby Vision reported by track" else null, hdrLabel?.let { "$it reported by track" }, stereo3D).joinToString(" · ")
                     }.orEmpty()
                     val measuredAudio = selectedAudio?.let { format ->
                         val channels = when (format.channelCount) { 1 -> "mono"; 2 -> "stereo"; 6 -> "5.1"; 8 -> "7.1"; in 3..5 -> "${format.channelCount}ch"; else -> null }
                         val language = format.language?.takeUnless { it.equals("und", true) }
                         val atmos = format.codecs?.contains("joc", ignoreCase = true) == true || format.sampleMimeType == "audio/eac3-joc"
                         listOfNotNull(language, channels, format.codecs?.takeIf { it.isNotBlank() }, if (atmos) "Atmos reported by track" else null).joinToString(" ").ifBlank { "Audio track details not reported" }
-                    } ?: "Audio track not measured"
+                    } ?: "Audio track not available"
                     val detailLine = listOfNotNull(year, measuredResolution, measuredVideoAttributes.takeIf { it.isNotBlank() }, measuredAudio).joinToString(" · ")
                     Text(detailLine, color = Color.White.copy(alpha = .78f), fontSize = 9.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     overview?.takeIf(String::isNotBlank)?.let {
@@ -892,6 +903,7 @@ private fun PlayerOptionsPanel(
                 currentSourceKey = currentSourceKey,
                 currentAudioStream = currentAudioStream,
                 unavailableSourceKeys = failedSourceKeys,
+                sourceTrackScans = sourceTrackScans,
                 onSelect = { choice ->
                     onSelectStream(choice, player.currentPosition.coerceAtLeast(0L))
                     onClose()
@@ -1009,39 +1021,6 @@ private fun formatInfo(format: Format): String {
         format.codecs?.contains("atmos", ignoreCase = true) == true || format.sampleMimeType == "audio/eac3-joc"
     ) "Atmos explicitly reported" else null
     return listOfNotNull(resolution, hdr, audio, atmos, format.sampleMimeType?.let { "sample $it" }, format.codecs?.let { "codec $it" }, format.containerMimeType?.let { "container $it" }, format.averageBitrate.takeIf { it > 0 }?.let { "${it / 1000} kb/s" }).joinToString(" · ").ifBlank { "No detailed format information reported" }
-}
-
-private fun createMediaSourceFactory(context: Context, choice: StreamChoice?): DefaultMediaSourceFactory {
-    val headers = runCatching {
-        val sourceHeaders = linkedMapOf<String, String>().apply {
-            putAll(choice?.stream?.headers.orEmpty())
-            val hints = choice?.stream?.behaviorHints
-            val json = hints?.getAsJsonObject("proxyHeaders") ?: hints?.getAsJsonObject("requestHeaders")
-            json?.entrySet()?.forEach { (name, value) ->
-                runCatching { value.asString }.getOrNull()?.let { put(name, it) }
-            }
-        }
-        sourceHeaders.mapNotNull { (name, value) ->
-            val key = name.trim()
-            if (!key.matches(Regex("[A-Za-z0-9-]{1,100}")) ||
-                key.equals("host", true) || key.equals("content-length", true) ||
-                key.equals("connection", true) || key.equals("transfer-encoding", true)
-            ) return@mapNotNull null
-            value.takeIf { it.length <= 4_096 && '\r' !in it && '\n' !in it }?.let { key to it }
-        }.toMap()
-    }.getOrDefault(emptyMap())
-    val http = DefaultHttpDataSource.Factory()
-        .setConnectTimeoutMs(20_000)
-        .setReadTimeoutMs(60_000)
-        .setAllowCrossProtocolRedirects(false)
-        .setDefaultRequestProperties(headers)
-    val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
-    if (choice?.playableUrl == null && choice?.torrentPlayable == true) {
-        // Permit one bounded retry: the local bridge may briefly lose a just-requested piece.
-        // The bridge has its own per-piece timeout, so this cannot become an endless retry loop.
-        factory.setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1))
-    }
-    return factory
 }
 
 private fun trackType(type: Int) = when (type) { C.TRACK_TYPE_VIDEO -> "VIDEO"; C.TRACK_TYPE_AUDIO -> "AUDIO"; C.TRACK_TYPE_TEXT -> "SUBTITLE"; else -> "TRACK" }

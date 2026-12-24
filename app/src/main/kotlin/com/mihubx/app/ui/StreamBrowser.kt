@@ -29,6 +29,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mihubx.app.data.StreamChoice
+import com.mihubx.app.data.SourceTrackScan
+import com.mihubx.app.data.MeasuredAudioTrack
 
 private val BrowserPanel = Color(0xFF151B24)
 private val BrowserRaised = Color(0xFF202835)
@@ -44,26 +46,28 @@ fun StreamBrowser(
     currentSourceKey: String?,
     failedSourceKeys: Set<String>,
     failureReasons: Map<String, String> = emptyMap(),
+    sourceTrackScans: Map<String, SourceTrackScan> = emptyMap(),
     onSelect: (StreamChoice) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val listKey = remember(streams) { streams.map(StreamChoice::sourceKey).joinToString("|") }
+    val listKey = remember(streams, sourceTrackScans) { streams.map(StreamChoice::sourceKey).joinToString("|") + "|scan:${sourceTrackScans.hashCode()}" }
     var qualityFilter by remember(listKey) { mutableStateOf("All qualities") }
     var languageFilter by remember(listKey) { mutableStateOf("All languages") }
     var showFailed by remember(listKey) { mutableStateOf(false) }
 
     val playable = streams.filter(StreamChoice::isPlayable)
-    val qualities = playable.map(::sourceQuality).distinct().sortedBy(::qualityOrder)
-    val languages = playable.flatMap(::sourceLanguages).distinct().sortedBy(::languageOrder)
+    val qualityFor: (StreamChoice) -> String = { choice -> sourceQuality(choice, sourceTrackScans[choice.sourceKey]) }
+    val qualities = playable.map(qualityFor).distinct().sortedBy(::qualityOrder)
+    val languages = playable.flatMap { choice -> sourceLanguages(choice, sourceTrackScans[choice.sourceKey]) }.distinct().sortedBy(::languageOrder)
     val matching = playable.filter { choice ->
-        (qualityFilter == "All qualities" || sourceQuality(choice) == qualityFilter) &&
-            (languageFilter == "All languages" || languageFilter in sourceLanguages(choice)) &&
+        (qualityFilter == "All qualities" || qualityFor(choice) == qualityFilter) &&
+            (languageFilter == "All languages" || languageFilter in sourceLanguages(choice, sourceTrackScans[choice.sourceKey])) &&
             (showFailed || choice.sourceKey !in failedSourceKeys)
     }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Text(
-            "VIDEO AND AUDIO SOURCES ARE RANKED SEPARATELY. SOURCE LABELS ARE ADVERTISED, NOT MEASURED; REAL TRACK DETAILS APPEAR AFTER PLAYBACK STARTS.",
+            "VIDEO/AUDIO ARE RANKED SEPARATELY. BEFORE SCAN, LABELS ARE PROVIDER CLAIMS. PLAY BEST MUTED-PREFLIGHTS DIRECT URLS; ONLY DECODED FRAME SIZE IS MEASURED. TORRENTS REMAIN UNVERIFIED UNTIL PLAYED.",
             color = BrowserMuted,
             fontSize = 10.sp,
             lineHeight = 14.sp,
@@ -93,6 +97,7 @@ fun StreamBrowser(
                         selected = choice.sourceKey == currentSourceKey,
                         failed = choice.sourceKey in failedSourceKeys,
                         failureReason = failureReasons[choice.sourceKey],
+                        measured = sourceTrackScans[choice.sourceKey],
                         onClick = { onSelect(choice) },
                     )
                 }
@@ -137,7 +142,7 @@ private fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun StreamSourceCard(choice: StreamChoice, selected: Boolean, failed: Boolean, failureReason: String?, onClick: () -> Unit) {
+private fun StreamSourceCard(choice: StreamChoice, selected: Boolean, failed: Boolean, failureReason: String?, measured: SourceTrackScan?, onClick: () -> Unit) {
     var focused by remember(choice.sourceKey) { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
     Column(
@@ -151,7 +156,7 @@ private fun StreamSourceCard(choice: StreamChoice, selected: Boolean, failed: Bo
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                sourceQuality(choice),
+                sourceQuality(choice, measured),
                 color = BrowserPaper,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -163,16 +168,34 @@ private fun StreamSourceCard(choice: StreamChoice, selected: Boolean, failed: Bo
             else if (failed) Badge("FAILED", Color(0xFFE68A78))
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Badge("ADVERTISED · UNVERIFIED", BrowserRaised)
-            sourceLanguages(choice).forEach { language -> Badge(language, BrowserRaised) }
-            Badge(sourceAudio(choice), BrowserRaised)
-            sourceHdr(choice)?.let { Badge(it, BrowserRaised) }
-            source3D(choice)?.let { Badge(it, BrowserRaised) }
-            sourceCodec(choice)?.let { Badge(it, BrowserRaised) }
-            Badge(if (choice.torrentPlayable) "P2P · CHECKED ON PLAY" else "URL REACHABLE", BrowserRaised)
-            if (choice.advisoryRank.resolution == 0 || choice.advisoryRank.language == 0 || choice.advisoryRank.audio == 0) {
-                Badge("DETAILS NOT PROVIDED", BrowserRaised)
+            if (measured == null) {
+                Badge("ADVERTISED · UNVERIFIED", BrowserRaised)
+                sourceLanguages(choice).forEach { language -> Badge(language, BrowserRaised) }
+                Badge(sourceAudio(choice), BrowserRaised)
+                sourceHdr(choice)?.let { Badge(it, BrowserRaised) }
+                source3D(choice)?.let { Badge("$it · UNVERIFIED", BrowserRaised) }
+                sourceCodec(choice)?.let { Badge(it, BrowserRaised) }
+                if (choice.advisoryRank.resolution == 0 || choice.advisoryRank.language == 0 || choice.advisoryRank.audio == 0) {
+                    Badge("DETAILS NOT PROVIDED", BrowserRaised)
+                }
+            } else {
+                Badge(if (measured.videoDecoded) "VIDEO FRAME DECODED · AUDIO TRACKS REPORTED" else "MEDIA3 TRACK REPORT · NOT DECODED", BrowserRaised)
+                if (measured.hasVideoTrack) {
+                    val reportedDimensions = if (measured.height > 0) "${measured.width.takeIf { it > 0 }?.let { "${it}×" }.orEmpty()}${measured.height}p" else "VIDEO · RESOLUTION UNKNOWN"
+                    Badge(if (measured.videoDecoded) reportedDimensions else "Track reports $reportedDimensions", BrowserRaised)
+                    measured.hdr?.let { Badge("Track reports $it", BrowserRaised) }
+                    if (measured.dolbyVision) Badge("Dolby Vision · track codec", BrowserRaised)
+                    measured.stereo3D?.let { Badge("3D $it · stereo mode reported", BrowserRaised) }
+                    measured.videoCodec?.let { Badge("Track codec · $it", BrowserRaised) }
+                    if (measured.stereo3D == null) source3D(choice)?.let { Badge("3D label advertised · not verified", BrowserRaised) }
+                } else Badge("NO VIDEO TRACK REPORTED", BrowserRaised)
+                measured.audioTracks.take(3).forEach { audio ->
+                    val label = listOfNotNull(audio.language, audio.channelCount.takeIf { it > 0 }?.let { "${it}ch" }, audio.codec, if (audio.atmos) "Atmos" else null).joinToString(" · ")
+                    if (label.isNotBlank()) Badge(label, BrowserRaised)
+                }
+                if (measured.audioTracks.isEmpty()) Badge("NO AUDIO TRACK REPORTED", BrowserRaised)
             }
+            Badge(if (choice.torrentPlayable) "P2P · CHECKED ON PLAY" else "URL REACHABLE", BrowserRaised)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(choice.providerName, color = BrowserMuted, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -196,16 +219,40 @@ private fun Badge(text: String, background: Color) {
     )
 }
 
-internal fun sourceQuality(choice: StreamChoice): String = when (choice.advisoryRank.resolution) {
-    6 -> "Advertised 4K UHD · unverified"
-    5 -> "Advertised 1440p QHD · unverified"
-    4 -> "Advertised 1080p Full HD · unverified"
-    3 -> "Advertised 720p HD · unverified"
-    2 -> "Advertised SD · unverified"
-    else -> "Quality unlisted · not measured"
+internal fun sourceQuality(choice: StreamChoice, measured: SourceTrackScan? = null): String {
+    if (measured != null) {
+        if (!measured.hasVideoTrack) return "No video track · Media3 scan"
+        if (!measured.videoDecoded) {
+            return if (measured.height > 0) "Track reports ${measured.height}p · not decoded" else "Video track reported · not decoded"
+        }
+        val height = measured.height
+        if (height <= 0) return "Decoded video · resolution not reported"
+        val tier = when {
+            height >= 2160 -> "4K UHD"
+            height >= 1440 -> "1440p QHD"
+            height >= 1080 -> "1080p Full HD"
+            height >= 720 -> "720p HD"
+            else -> "SD"
+        }
+        val dimensions = if (measured.width > 0) "${measured.width}×${height}" else "${height}p"
+        return "Measured $tier · $dimensions"
+    }
+    return when (choice.advisoryRank.resolution) {
+        6 -> "Advertised 4K UHD · unverified"
+        5 -> "Advertised 1440p QHD · unverified"
+        4 -> "Advertised 1080p Full HD · unverified"
+        3 -> "Advertised 720p HD · unverified"
+        2 -> "Advertised SD · unverified"
+        else -> "Quality unlisted · not measured"
+    }
 }
 
-internal fun sourceLanguages(choice: StreamChoice): List<String> {
+internal fun sourceLanguages(choice: StreamChoice, measured: SourceTrackScan? = null): List<String> {
+    val trackLanguages = measured?.audioTracks.orEmpty().mapNotNull { it.language?.let(::displayLanguageTag) }.distinct()
+    if (measured != null) {
+        if (trackLanguages.isNotEmpty()) return trackLanguages
+        return listOf(if (measured.audioTracks.isEmpty()) "No audio track reported" else "Audio language not reported")
+    }
     val text = sourceMetadata(choice)
     val namedLanguages = listOf(
         "Hindi", "English", "Tamil", "Telugu", "Kannada", "Malayalam", "Bengali", "Marathi",
@@ -223,7 +270,27 @@ internal fun sourceLanguages(choice: StreamChoice): List<String> {
     })
 }
 
-internal fun sourceAudio(choice: StreamChoice): String {
+private fun displayLanguageTag(tag: String): String = when (tag.lowercase().substringBefore('-').substringBefore('_')) {
+    "hi", "hin" -> "Hindi"
+    "en", "eng" -> "English"
+    "ta", "tam" -> "Tamil"
+    "te", "tel" -> "Telugu"
+    "kn", "kan" -> "Kannada"
+    "ml", "mal" -> "Malayalam"
+    "bn", "ben" -> "Bengali"
+    "ja", "jpn" -> "Japanese"
+    "ko", "kor" -> "Korean"
+    "zh", "zho", "chi" -> "Chinese"
+    else -> tag.uppercase()
+}
+
+internal fun sourceAudio(choice: StreamChoice, measured: SourceTrackScan? = null): String {
+    if (measured != null) {
+        val track = measured.audioTracks.maxWithOrNull(compareBy<MeasuredAudioTrack> { it.atmos }.thenBy { it.channelCount })
+            ?: return "No audio track reported"
+        val layout = when (track.channelCount) { 1 -> "Mono"; 2 -> "Stereo"; 6 -> "5.1"; 8 -> "7.1"; in 3..16 -> "${track.channelCount}ch"; else -> null }
+        return listOfNotNull(if (track.atmos) "Atmos · track" else null, layout, track.codec).joinToString(" · ").ifBlank { "Audio track reported" }
+    }
     val text = sourceMetadata(choice)
     return when {
         Regex("\\batmos\\b|\\bdolby\\s+atmos\\b").containsMatchIn(text) -> "Dolby Atmos"
@@ -247,7 +314,14 @@ internal fun sourceMetadata(choice: StreamChoice): String = listOfNotNull(
     runCatching { choice.stream.behaviorHints?.get("filename")?.asString }.getOrNull(),
 ).joinToString(" ").lowercase()
 
-internal fun sourceHdr(choice: StreamChoice): String? {
+internal fun sourceHdr(choice: StreamChoice, measured: SourceTrackScan? = null): String? {
+    if (measured != null) {
+        return when {
+            measured.dolbyVision -> "Dolby Vision · track reported"
+            measured.hdr != null -> "${measured.hdr} · track reported"
+            else -> null
+        }
+    }
     val text = sourceMetadata(choice)
     return when {
         Regex("\\bdolby vision\\b|\\bdv\\b").containsMatchIn(text) -> "Dolby Vision"
@@ -278,11 +352,11 @@ private fun sourceCodec(choice: StreamChoice): String? {
 }
 
 internal fun qualityOrder(label: String): Int = when {
-    label.startsWith("Advertised 4K") -> 0
-    label.startsWith("Advertised 1440p") -> 1
-    label.startsWith("Advertised 1080p") -> 2
-    label.startsWith("Advertised 720p") -> 3
-    label.startsWith("Advertised SD") -> 4
+    label.startsWith("Measured 4K") || label.startsWith("Advertised 4K") -> 0
+    label.startsWith("Measured 1440p") || label.startsWith("Advertised 1440p") -> 1
+    label.startsWith("Measured 1080p") || label.startsWith("Advertised 1080p") -> 2
+    label.startsWith("Measured 720p") || label.startsWith("Advertised 720p") -> 3
+    label.startsWith("Measured SD") || label.startsWith("Advertised SD") -> 4
     else -> 5
 }
 

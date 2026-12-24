@@ -157,6 +157,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 resumePositionMs = state.playerResumePositionMs,
                 streamChoices = state.details?.streams.orEmpty(),
                 currentStream = state.playerStream,
+                sourceTrackScans = state.details?.sourceTrackScans.orEmpty(),
                 failedSourceKeys = state.failedSourceKeys,
                 onSourceReady = viewModel::onStreamReady,
                 onCombinedReady = viewModel::onCombinedReady,
@@ -793,6 +794,7 @@ private fun DetailsOverlay(
                     currentSourceKey = null,
                     failedSourceKeys = failedSourceKeys,
                     failureReasons = sourceFailureReasons,
+                    sourceTrackScans = detail.sourceTrackScans,
                     onSelect = { choice -> vm.play(choice) },
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
                 )

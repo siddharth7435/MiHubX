@@ -35,6 +35,27 @@ data class MediaRef(
 data class HomeSection(val title: String, val items: List<MediaRef>)
 data class MediaPage(val items: List<MediaRef>, val page: Int, val totalPages: Int)
 
+data class MeasuredAudioTrack(
+    val language: String? = null,
+    val channelCount: Int = 0,
+    val codec: String? = null,
+    val atmos: Boolean = false,
+)
+
+data class SourceTrackScan(
+    val hasVideoTrack: Boolean,
+    val videoDecoded: Boolean = false,
+    val width: Int = 0,
+    val height: Int = 0,
+    val videoCodec: String? = null,
+    val hdr: String? = null,
+    val dolbyVision: Boolean = false,
+    val stereo3D: String? = null,
+    val audioTracks: List<MeasuredAudioTrack> = emptyList(),
+) {
+    val pixelCount: Long get() = if (videoDecoded) width.toLong() * height.toLong() else 0L
+}
+
 data class StreamChoice(
     val providerKey: String,
     val providerName: String,
@@ -102,6 +123,7 @@ data class DetailState(
     val item: MediaRef,
     val details: TmdbDetails? = null,
     val streams: List<StreamChoice> = emptyList(),
+    val sourceTrackScans: Map<String, SourceTrackScan> = emptyMap(),
     val endpointChecks: List<ProviderEndpointCheck> = emptyList(),
     val loading: Boolean = true,
     val error: String? = null,

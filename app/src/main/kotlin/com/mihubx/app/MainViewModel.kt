@@ -19,6 +19,8 @@ import com.mihubx.app.data.MediaRef
 import com.mihubx.app.data.ProviderPreset
 import com.mihubx.app.data.ProviderEndpointCheck
 import com.mihubx.app.data.StreamChoice
+import com.mihubx.app.data.SourceTrackScan
+import com.mihubx.app.data.probeDirectSource
 import com.mihubx.app.data.SeekableSourceCache
 import com.mihubx.app.data.TmdbDetails
 import com.mihubx.app.data.TmdbTitle
@@ -44,19 +46,28 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 private data class AddonCatalogSearch(val items: List<MediaRef>, val hasMore: Boolean, val catalogCount: Int)
 private data class PlayBestPlan(val video: StreamChoice, val audio: StreamChoice? = null)
-private data class RankedPlayBestChoice(val choice: StreamChoice, val rank: StreamAdvisoryRank, val direct: Boolean)
+private data class RankedPlayBestChoice(
+    val choice: StreamChoice,
+    val rank: StreamAdvisoryRank,
+    val direct: Boolean,
+    val measured: SourceTrackScan? = null,
+)
 private data class RankedPlayBestPair(val video: RankedPlayBestChoice, val audio: RankedPlayBestChoice)
 
 private const val DEFAULT_ADDON_RETRY_DELAY_MS = 12L * 60L * 60L * 1000L
 private const val MAX_PLAY_BEST_PAIR_HEADSTART = 3
 private const val MAX_PLAY_BEST_PAIR_CANDIDATES = 24
+private const val MAX_SIMULTANEOUS_SOURCE_PROBES = 4
 
 sealed class MainTab(val label: String, val icon: String) {
     data object Home : MainTab("Home", "⌂")
@@ -147,6 +158,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingResumeEntry: ContinueWatchingEntry? = null
     private val failedPlaybackSources = mutableSetOf<String>()
     private val sourceSeekability = ConcurrentHashMap<String, Boolean>()
+    private val measuredSourceTracks = ConcurrentHashMap<String, SourceTrackScan>()
+    private val recentSourceProbeFailures = ConcurrentHashMap<String, Long>()
     private val _state = MutableStateFlow(
         AppUiState(
             tmdbConfigured = !graph.secureStore.getTmdbToken().isNullOrBlank(),
@@ -933,25 +946,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         playBestScanJob = viewModelScope.launch {
-            // Provider results can be numerous, and URL validation/rank extraction are not UI work.
-            val candidates = withContext(Dispatchers.IO) {
+            // Probe every direct URL in a small bounded pool. Media3 prepares tracks without
+            // starting playback; successful measurements are cached for repeat Play Best runs.
+            val rawCandidates = withContext(Dispatchers.IO) {
                 streamChoices.asSequence()
                     .filter { it.isPlayable && !it.isNativeEmbed }
                     .distinctBy { it.sourceIdentity() }
                     .map { choice -> RankedPlayBestChoice(choice, choice.advisoryRank, choice.playableUrl != null) }
-                    .sortedWith(
-                        compareBy<RankedPlayBestChoice> { it.choice.sourceKey in previouslyFailedKeys }
-                            .thenBy { seekabilityOrder(sourceSeekability[it.choice.sourceIdentity()]) }
-                            .thenBy { providerPriority(it.choice.providerName) }
-                            .thenByDescending { it.rank }
-                            .thenByDescending { it.direct },
-                    )
                     .toList()
             }
             if (requestId != playbackRequestId) return@launch
+            val directChoices = rawCandidates.filter { it.direct }
+            val nowMs = System.currentTimeMillis()
+            val toProbe = directChoices.filter { candidate ->
+                val key = candidate.choice.sourceIdentity()
+                measuredSourceTracks[key] == null && (nowMs - (recentSourceProbeFailures[key] ?: 0L) > 60_000L)
+            }
+            val probeCompleted = AtomicInteger(0)
+            if (toProbe.isNotEmpty()) {
+                _state.update {
+                    it.copy(playbackStatus = "Measuring ${toProbe.size} direct sources with Media3 · video and audio checked separately · four at a time. Torrent sources stay unprobed fallbacks.")
+                }
+                val semaphore = Semaphore(MAX_SIMULTANEOUS_SOURCE_PROBES)
+                supervisorScope {
+                    toProbe.map { candidate ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val sourceId = candidate.choice.sourceIdentity()
+                                val result = try {
+                                    probeDirectSource(getApplication<Application>(), candidate.choice)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                if (result != null) {
+                                    measuredSourceTracks[sourceId] = result
+                                    recentSourceProbeFailures.remove(sourceId)
+                                    withContext(Dispatchers.Main.immediate) {
+                                        if (requestId == playbackRequestId) {
+                                            _state.update { stateNow ->
+                                                stateNow.copy(details = stateNow.details?.let { detailNow ->
+                                                detailNow.copy(sourceTrackScans = detailNow.sourceTrackScans + (candidate.choice.sourceKey to result))
+                                            })
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    recentSourceProbeFailures[sourceId] = System.currentTimeMillis()
+                                }
+                                val finished = probeCompleted.incrementAndGet()
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (requestId == playbackRequestId) {
+                                        _state.update { stateNow -> stateNow.copy(
+                                            playbackStatus = "Media3 preflight $finished/${toProbe.size} · muted video decode or explicit track-only result · selecting by decoded output size first."
+                                        ) }
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+            if (requestId != playbackRequestId) return@launch
+            val candidates = rawCandidates.map { candidate ->
+                candidate.copy(measured = measuredSourceTracks[candidate.choice.sourceIdentity()])
+            }.sortedWith(
+                compareBy<RankedPlayBestChoice> { it.choice.sourceKey in previouslyFailedKeys }
+                    .thenBy { when {
+                        it.measured?.videoDecoded == true -> 0
+                        it.measured?.hasVideoTrack == true -> 1
+                        it.measured == null && it.direct -> 2
+                        it.measured != null -> 3
+                        else -> 4
+                    } }
+                    .thenByDescending { it.measured?.takeIf { scan -> scan.hasVideoTrack }?.pixelCount ?: 0L }
+                    .thenBy { seekabilityOrder(sourceSeekability[it.choice.sourceIdentity()]) }
+                    .thenBy { providerPriority(it.choice.providerName) }
+                    .thenByDescending { it.rank }
+                    .thenByDescending { it.direct },
+            )
             playBestScannedCount = candidates.size
-            val videoLabelCount = candidates.count { it.rank.resolution > 0 }
-            val audioLabelCount = candidates.count { it.rank.language > 0 || it.rank.audio > 0 }
+            val decodedVideos = candidates.count { it.measured?.videoDecoded == true }
+            val reportedVideoTracks = candidates.count { it.measured?.hasVideoTrack == true }
+            val reportedAudioTracks = candidates.count { it.measured?.audioTracks?.isNotEmpty() == true }
             if (candidates.isEmpty()) {
                 playBestResumePositionMs = null
                 playBestScanJob = null
@@ -965,37 +1043,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
-            _state.update { it.copy(playbackStatus = "Separate advisory ranking: $videoLabelCount video-quality labels · $audioLabelCount audio/language labels. Real tracks are verified at playback startup.") }
+            _state.update { it.copy(playbackStatus = "Media3 scanned ${directChoices.size} direct URLs: decoded real frames from $decodedVideos; $reportedVideoTracks reported video tracks and $reportedAudioTracks audio tracks. Play Best ranks decoded output dimensions first; track-only results are explicitly unverified fallbacks.") }
             val plans = withContext(Dispatchers.IO) {
-                // A Hindi-labelled torrent is still a valid video candidate. Keep language
-                // preference on the separate audio input rather than excluding that video.
-                // Cap both ranked sides before forming combinations, then cap startup plans too:
-                // Play Best can try more than eight options without creating an unbounded failover chain.
+                // Separate-source combinations are formed only from Media3-confirmed video-only
+                // and audio-only sources. Unknown/unprobed URLs are single-source fallbacks, never
+                // guessed into a video/audio pair based on filenames or provider labels.
                 val videoCandidates = candidates.asSequence()
-                    .filter { it.rank.resolution > 0 }
+                    .filter { it.measured?.videoDecoded == true }
                     .take(MAX_PLAY_BEST_PAIR_CANDIDATES)
                     .toList()
                 val audioCandidates = candidates.asSequence()
-                    .filter { it.rank.language > 0 || it.rank.resolution == 0 }
+                    .filter { it.measured?.let { scan -> !scan.hasVideoTrack && scan.audioTracks.isNotEmpty() } == true }
                     .take(MAX_PLAY_BEST_PAIR_CANDIDATES)
                     .toList()
+                val preferredAudioLanguage = getApplication<Application>()
+                    .getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE)
+                    .getString("audio_language", null)
                 val pairs = videoCandidates.flatMap { video -> audioCandidates.mapNotNull { audio ->
                     val videoChoice = video.choice
                     val audioChoice = audio.choice
                     val torrentCount = listOf(video, audio).count { !it.direct && it.choice.torrentPlayable }
-                    if (videoChoice.sourceIdentity() == audioChoice.sourceIdentity() || videoChoice.type != audioChoice.type || videoChoice.mediaId != audioChoice.mediaId ||
-                        video.rank.resolution <= audio.rank.resolution || torrentCount > 1
-                    ) null else RankedPlayBestPair(video, audio)
+                    if (videoChoice.sourceIdentity() == audioChoice.sourceIdentity() || videoChoice.type != audioChoice.type || videoChoice.mediaId != audioChoice.mediaId || torrentCount > 0) {
+                        null
+                    } else {
+                        RankedPlayBestPair(video, audio)
+                    }
                 } }.distinctBy { "${it.video.choice.sourceIdentity()}|${it.audio.choice.sourceIdentity()}" }.sortedWith(
                     compareBy<RankedPlayBestPair> { listOf(it.video.choice, it.audio.choice).count { source -> source.sourceKey in previouslyFailedKeys } }
                         .thenBy { seekabilityOrder(sourceSeekability[it.video.choice.sourceIdentity()]) + seekabilityOrder(sourceSeekability[it.audio.choice.sourceIdentity()]) }
                         .thenBy { minOf(providerPriority(it.video.choice.providerName), providerPriority(it.audio.choice.providerName)) }
-                        .thenBy { listOf(it.video, it.audio).count { source -> !source.direct && source.choice.torrentPlayable } }
-                        .thenByDescending { it.video.rank.resolution }
-                        .thenByDescending { it.audio.rank.language }
-                        .thenByDescending { it.audio.rank.audio }
-                        .thenByDescending { it.video.rank.provider }
-                        .thenByDescending { it.video.rank.language },
+                        .thenByDescending { it.video.measured?.pixelCount ?: 0L }
+                        .thenByDescending { it.audio.measured?.measuredAudioRank(preferredAudioLanguage) ?: 0 }
+                        .thenByDescending { it.video.rank.provider },
                 ).map { PlayBestPlan(it.video.choice, it.audio.choice) }
                 // Keep torrent startup bounded while retaining direct sources as fallbacks.
                 val allowedTorrentIds = candidates.asSequence()
@@ -1004,7 +1083,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .map { it.choice.sourceIdentity() }
                     .toSet()
                 val singles = candidates.asSequence()
-                    .filter { it.direct || it.choice.sourceIdentity() in allowedTorrentIds }
+                    .filter { candidate ->
+                        val permittedSource = candidate.direct || candidate.choice.sourceIdentity() in allowedTorrentIds
+                        permittedSource && (candidate.measured?.hasVideoTrack ?: true)
+                    }
                     .map { PlayBestPlan(it.choice) }
                     .toList()
                 (pairs.take(MAX_PLAY_BEST_PAIR_HEADSTART) + singles + pairs.drop(MAX_PLAY_BEST_PAIR_HEADSTART))
@@ -1640,6 +1722,19 @@ private suspend fun <T> runCatchingCancellable(block: suspend () -> T): Result<T
 } catch (failure: Exception) {
     Result.failure(failure)
 }
+
+private fun SourceTrackScan.measuredAudioRank(preferredLanguage: String?): Int = audioTracks.maxOfOrNull { track ->
+    val preferred = preferredLanguage?.lowercase()?.let {
+        when {
+            it.contains("hindi") || it == "hi" -> "hi"
+            it.contains("english") || it == "en" -> "en"
+            else -> it.take(2)
+        }
+    }
+    val actual = track.language?.lowercase()?.take(2)
+    val languageScore = if (preferred != null && actual == preferred) 1_000 else 0
+    languageScore + track.channelCount.coerceAtMost(16) * 50 + if (track.atmos) 25 else 0
+} ?: 0
 
 private fun seekabilityOrder(seekable: Boolean?): Int = when (seekable) {
     true -> 0

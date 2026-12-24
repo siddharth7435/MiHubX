@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mihubx.app.data.StreamChoice
+import com.mihubx.app.data.SourceTrackScan
 
 private val SelectorSurface = Color(0xFF161C25)
 private val SelectorOutline = Color(0xFF344050)
@@ -42,51 +43,58 @@ fun PlayerStreamSelector(
     currentSourceKey: String?,
     currentAudioStream: StreamChoice?,
     unavailableSourceKeys: Set<String>,
+    sourceTrackScans: Map<String, SourceTrackScan>,
     onSelect: (StreamChoice) -> Unit,
     onCombine: (video: StreamChoice, audio: StreamChoice) -> Unit,
     onPlayBest: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val listKey = remember(streams) { streams.joinToString("|") { it.sourceKey } }
+    val listKey = remember(streams, sourceTrackScans) { streams.joinToString("|") { it.sourceKey } + "|scan:${sourceTrackScans.hashCode()}" }
     val allPlayable = streams.filter(StreamChoice::isPlayable)
     val hiddenCount = allPlayable.count { it.sourceKey in unavailableSourceKeys }
     var showUnavailable by remember(listKey) { mutableStateOf(false) }
     val candidates = allPlayable.filter { showUnavailable || it.sourceKey !in unavailableSourceKeys }
+    val qualityOf: (StreamChoice) -> String = { choice -> sourceQuality(choice, sourceTrackScans[choice.sourceKey]) }
+    val languagesOf: (StreamChoice) -> List<String> = { choice -> sourceLanguages(choice, sourceTrackScans[choice.sourceKey]) }
+    val audioOf: (StreamChoice) -> String = { choice -> sourceAudio(choice, sourceTrackScans[choice.sourceKey]) }
+    val hdrOf: (StreamChoice) -> String? = { choice -> sourceHdr(choice, sourceTrackScans[choice.sourceKey]) }
     val current = candidates.firstOrNull { it.sourceKey == currentSourceKey }
-    val best = current ?: candidates.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
-    val qualities = candidates.map(::sourceQuality).distinct().sortedBy(::qualityOrder)
-    val languages = candidates.flatMap(::sourceLanguages).distinct().sortedBy(::languageOrder)
+    val best = current ?: candidates.maxWithOrNull(
+        compareBy<StreamChoice> { sourceTrackScans[it.sourceKey]?.pixelCount ?: 0L }.thenBy { it.advisoryRank },
+    )
+    val qualities = candidates.map(qualityOf).distinct().sortedBy(::qualityOrder)
+    val languages = candidates.flatMap(languagesOf).distinct().sortedBy(::languageOrder)
 
     var selectedQuality by remember(listKey, currentSourceKey) {
-        mutableStateOf(best?.let(::sourceQuality) ?: qualities.firstOrNull().orEmpty())
+        mutableStateOf(best?.let(qualityOf) ?: qualities.firstOrNull().orEmpty())
     }
     var selectedLanguage by remember(listKey, currentSourceKey, currentAudioStream?.sourceKey) {
-        mutableStateOf(currentAudioStream?.let { sourceLanguages(it).firstOrNull() }
-            ?: best?.let { sourceLanguages(it).firstOrNull() } ?: languages.firstOrNull().orEmpty())
+        mutableStateOf(currentAudioStream?.let { languagesOf(it).firstOrNull() }
+            ?: best?.let { languagesOf(it).firstOrNull() } ?: languages.firstOrNull().orEmpty())
     }
 
     val matched = candidates.filter { choice ->
-        sourceQuality(choice) == selectedQuality && selectedLanguage in sourceLanguages(choice)
+        qualityOf(choice) == selectedQuality && selectedLanguage in languagesOf(choice)
     }.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
     val currentPairMatches = current != null && currentAudioStream != null &&
-        sourceQuality(current) == selectedQuality && selectedLanguage in sourceLanguages(currentAudioStream)
+        qualityOf(current) == selectedQuality && selectedLanguage in languagesOf(currentAudioStream)
     fun playSelected(quality: String = selectedQuality, language: String = selectedLanguage) {
-        val single = candidates.filter { sourceQuality(it) == quality && language in sourceLanguages(it) }
+        val single = candidates.filter { qualityOf(it) == quality && language in languagesOf(it) }
             .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
         if (single != null) {
             onSelect(single)
             return
         }
-        val video = candidates.filter { sourceQuality(it) == quality && it.advisoryRank.resolution > 0 }
+        val video = candidates.filter { qualityOf(it) == quality && (sourceTrackScans[it.sourceKey]?.hasVideoTrack ?: (it.advisoryRank.resolution > 0)) }
             .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.resolution }.thenBy { it.advisoryRank.audio })
-        val audio = candidates.filter { language in sourceLanguages(it) }
+        val audio = candidates.filter { language in languagesOf(it) }
             .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.audio }.thenBy { it.advisoryRank.provider })
         if (video != null && audio != null && video.sourceKey != audio.sourceKey) onCombine(video, audio)
     }
     fun combineSelected() {
-        val video = candidates.filter { sourceQuality(it) == selectedQuality && it.advisoryRank.resolution > 0 }
+        val video = candidates.filter { qualityOf(it) == selectedQuality && (sourceTrackScans[it.sourceKey]?.hasVideoTrack ?: (it.advisoryRank.resolution > 0)) }
             .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.resolution }.thenBy { it.advisoryRank.audio })
-        val audio = candidates.filter { selectedLanguage in sourceLanguages(it) && it.sourceKey != video?.sourceKey }
+        val audio = candidates.filter { selectedLanguage in languagesOf(it) && it.sourceKey != video?.sourceKey }
             .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.audio }.thenBy { it.advisoryRank.provider })
         if (video != null && audio != null) onCombine(video, audio)
     }
@@ -113,16 +121,16 @@ fun PlayerStreamSelector(
                 val audio = if (currentPairMatches) checkNotNull(currentAudioStream) else checkNotNull(matched)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(if (currentPairMatches && currentAudioStream != null) "PLAYING PAIR" else "SELECTED", color = SelectorMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = .8.sp)
-                    Text(sourceQuality(video), color = SelectorText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                    sourceLanguages(audio).forEach { SelectorBadge(it) }
-                    SelectorBadge(sourceAudio(audio))
-                    sourceHdr(video)?.let { SelectorBadge(it) }
+                    Text(qualityOf(video), color = SelectorText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    languagesOf(audio).forEach { SelectorBadge(it) }
+                    SelectorBadge(audioOf(audio))
+                    hdrOf(video)?.let { SelectorBadge(it) }
                 }
             } else {
                 Text("No ${selectedLanguage.ifBlank { "language" }} source is available at ${selectedQuality.ifBlank { "this quality" }}. Choose another option.", color = Color(0xFFE8B6A9), fontSize = 11.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("PLAY BEST ranks loaded results immediately and tries ranked startup options until one exposes real tracks or the bounded list is exhausted. A working source is kept; optional failover starts only after a fatal error. Resume needs a seekable replacement and is not gapless.", color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                Text("PLAY BEST briefly opens direct URLs muted, decodes a video frame when possible, then ranks decoded output size and Media3-reported audio tracks. Track-only URLs are marked unverified fallbacks; torrents are not pre-opened. A working source is kept; failover follows only after a fatal error.",  color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
                 SelectorPill("COMBINE", selected = false, onClick = ::combineSelected)
                 SelectorPill("PLAY BEST", selected = false, onClick = onPlayBest)
             }
