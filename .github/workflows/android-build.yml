@@ -58,6 +58,20 @@ jobs:
           PY
               while IFS= read -r line; do echo "::error::$line"; done < /tmp/lint-errors.log
             fi
+            python3 - <<'PY' > /tmp/test-errors.log
+          import glob
+          import xml.etree.ElementTree as ET
+          for path in glob.glob('core/**/build/test-results/**/*.xml', recursive=True):
+              try:
+                  root = ET.parse(path).getroot()
+              except Exception:
+                  continue
+              for case in root.findall('.//testcase'):
+                  for failure in list(case.findall('failure')) + list(case.findall('error')):
+                      detail = ' '.join((failure.attrib.get('message', '') + ' ' + (failure.text or '')).split())
+                      print(f"{case.attrib.get('classname', '')}.{case.attrib.get('name', '')}: {detail[:6000]}")
+          PY
+            while IFS= read -r line; do echo "::error::$line"; done < /tmp/test-errors.log
             grep -E '^(e: |FAILURE:|\* What went wrong:|Execution failed|> Task .* FAILED)' gradle-output.log | head -n 6 | while IFS= read -r line; do
               echo "::error::$line"
             done
