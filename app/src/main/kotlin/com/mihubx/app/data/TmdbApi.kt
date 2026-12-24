@@ -73,6 +73,8 @@ data class TmdbEpisode(
     val name: String? = null,
     val overview: String? = null,
     @SerializedName("still_path") val stillPath: String? = null,
+    val seasonNumber: Int = 1,
+    val imageUrl: String? = null,
 )
 
 data class TmdbEpisodePage(val episodes: List<TmdbEpisode> = emptyList())

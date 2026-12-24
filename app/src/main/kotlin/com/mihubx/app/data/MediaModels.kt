@@ -104,6 +104,7 @@ data class DetailState(
     val error: String? = null,
     val selectedSeason: Int = 1,
     val selectedEpisode: Int = 1,
+    val availableSeasons: List<Int> = emptyList(),
 )
 
 data class BrowsePageState(

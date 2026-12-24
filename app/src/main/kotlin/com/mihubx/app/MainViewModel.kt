@@ -2,8 +2,10 @@ package com.mihubx.app
 
 import android.app.Application
 import android.content.Context
+import com.google.gson.JsonObject
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.mihubx.app.data.AddonEntity
 import com.mihubx.app.data.AppGraph
 import com.mihubx.app.data.BrowsePageState
 import com.mihubx.app.data.ContinueWatchingEntry
@@ -60,6 +62,7 @@ sealed class MainTab(val label: String, val icon: String) {
     data object Home : MainTab("Home", "⌂")
     data object Movies : MainTab("Movies", "▣")
     data object Series : MainTab("Series", "▤")
+    data object Live : MainTab("Live", "◉")
     data object Discover : MainTab("Discover", "⌕")
     data object Search : MainTab("Search", "⌘")
     data object Library : MainTab("Library", "♡")
@@ -289,6 +292,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             MainTab.Home -> { loadHome(); loadProviderCatalogs() }
             MainTab.Movies -> loadBrowse("movie")
             MainTab.Series -> loadBrowse("tv")
+            MainTab.Live -> loadBrowse("live")
             MainTab.Discover -> loadBrowse("movie")
             MainTab.Search -> Unit
             MainTab.Library -> Unit
@@ -380,7 +384,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadBrowse(type: String, page: Int = 1, append: Boolean = false) {
         browseJob?.cancel()
         val requestId = ++browseRequestId
-        if (!graph.secureStore.getTmdbToken().isNullOrBlank()) {
+        _state.update { current ->
+            current.copy(browse = if (append) current.browse.copy(loading = true, error = null) else BrowsePageState(loading = true))
+        }
+        if (type != "live" && !graph.secureStore.getTmdbToken().isNullOrBlank()) {
             if (_state.value.genresForType != type) _state.update { it.copy(genres = emptyList(), genresForType = "", genreIndex = -1) }
             val current = _state.value
             _state.update { it.copy(browse = it.browse.copy(loading = true, error = null)) }
@@ -408,10 +415,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(browse = it.browse.copy(loading = true, error = null)) }
         browseJob = viewModelScope.launch {
             val enabled = graph.database.addons().enabled()
+            val catalogTypes = if (type == "live") setOf("tv", "channel", "live") else setOf(stremioType(type))
             val querySpecs = enabled.flatMap { entity ->
                 val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest ?: return@flatMap emptyList()
                 manifest.catalogs.filter { catalog ->
-                    catalog.type == stremioType(type) &&
+                    catalog.type in catalogTypes &&
                         manifest.supports("catalog", catalog.type) &&
                         catalog.extra.none { it.required && !it.name.equals("skip", true) } &&
                         (page == 1 || catalog.extra.any { it.name.equals("skip", true) })
@@ -421,7 +429,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 querySpecs.map { (entity, catalog) -> async {
                     val extra = if (catalog.extra.any { it.name.equals("skip", true) }) mapOf("skip" to ((page - 1) * 20).toString()) else emptyMap()
                     val metas = runCatchingCancellable { graph.addonRepository.getCatalog(entity, catalog.type, catalog.id, extra) }.getOrDefault(emptyList())
-                    metas.take(40).mapNotNull { it.toMediaRef(entity.providerKey) } to
+                    metas.take(40).mapNotNull { meta -> meta.toMediaRef(entity.providerKey)?.let { item -> if (type == "live") item.copy(mediaType = "live") else item } } to
                         (catalog.extra.any { it.name.equals("skip", true) } && metas.size >= 20)
                 } }.awaitAll()
             }
@@ -560,30 +568,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { graph.tmdbRepository.details(item) }.onSuccess { details = it }
             }
             if (requestId != detailsRequestId) return@launch
-            if (details == null && item.providerId != null) {
-                val entity = providers.firstOrNull { it.providerKey == item.providerId }
-                val id = item.imdbId ?: item.contentId
-                if (entity != null && id != null) {
-                    val meta = runCatching { graph.addonRepository.getMeta(entity, stremioType(item.mediaType), id) }.getOrNull()
-                    if (requestId != detailsRequestId) return@launch
-                    meta?.let {
-                        val title = it.get("name")?.asString ?: item.title
-                        _state.update { state -> state.copy(details = state.details?.copy(item = item.copy(title = title, overview = it.get("description")?.asString ?: item.overview), loading = true)) }
-                    }
+            var addonMeta: JsonObject? = null
+            val needsAddonMeta = details == null || (item.mediaType == "tv" && details.seasons.none { it.seasonNumber > 0 })
+            val metaId = item.imdbId ?: item.contentId
+            if (needsAddonMeta && metaId != null) {
+                val type = stremioType(item.mediaType)
+                val metaProviders = providers.mapNotNull { entity ->
+                    val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest
+                        ?: return@mapNotNull null
+                    if (manifest.supports("meta", type, metaId)) entity else null
+                }.sortedWith(compareBy<AddonEntity> { it.providerKey != item.providerId }.thenBy { providerPriority(it.name) }).take(6)
+                val metaResults = supervisorScope {
+                    metaProviders.map { entity -> async {
+                        entity to runCatchingCancellable { graph.addonRepository.getMeta(entity, type, metaId) }.getOrNull()
+                    } }.awaitAll()
+                }
+                addonMeta = metaResults.firstNotNullOfOrNull { (_, meta) ->
+                    meta?.takeIf { it.has("videos") || it.has("name") || it.has("description") }
                 }
             }
             if (requestId != detailsRequestId) return@launch
-            val enriched = details?.toMediaRef() ?: item
-            val initialSeason = resumeSeason ?: details?.seasons?.firstOrNull { it.seasonNumber > 0 }?.seasonNumber ?: 1
+            val addonEpisodes = parseAddonEpisodes(addonMeta)
+            val addonSeasons = addonEpisodes.map { it.seasonNumber }.distinct().sorted()
+            val enriched = details?.toMediaRef() ?: item.copy(
+                title = addonMeta?.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: item.title,
+                overview = addonMeta?.get("description")?.takeIf { it.isJsonPrimitive }?.asString ?: item.overview,
+            )
+            val availableSeasons = details?.seasons.orEmpty().map { it.seasonNumber }
+                .filter { it > 0 }.ifEmpty { addonSeasons }
+            val initialSeason = resumeSeason ?: availableSeasons.firstOrNull() ?: 1
             val initialEpisode = resumeEpisode ?: 1
+            val hasTmdbEpisodes = details?.seasons?.any { it.seasonNumber > 0 } == true
             _state.update {
                 it.copy(
-                    details = DetailState(enriched, details, loading = true, selectedSeason = initialSeason, selectedEpisode = initialEpisode),
-                    episodeRows = emptyList(), episodeLoading = false, episodeError = null,
+                    details = DetailState(
+                        enriched, details, loading = true, selectedSeason = initialSeason,
+                        selectedEpisode = initialEpisode, availableSeasons = availableSeasons,
+                    ),
+                    episodeRows = if (hasTmdbEpisodes) emptyList() else addonEpisodes,
+                    episodeLoading = hasTmdbEpisodes,
+                    episodeError = if (item.mediaType == "tv" && availableSeasons.isEmpty()) "This provider did not return episode metadata. Try another catalog or add a TMDB token." else null,
                 )
             }
-            if (details != null && details?.seasons?.any { it.seasonNumber > 0 } == true) {
-                loadEpisodes(details!!.id, initialSeason)
+            if (details != null && hasTmdbEpisodes) {
+                loadEpisodes(details.id, initialSeason)
             }
             loadStreams(enriched, details, initialSeason, initialEpisode)
         }
@@ -597,7 +625,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val active = _state.value.details
         if (active == null || active.details?.id != tmdbId || active.selectedSeason != season) return
         result.onSuccess { episodes ->
-            _state.update { it.copy(episodeRows = episodes, episodeLoading = false, episodeError = null) }
+            _state.update { it.copy(episodeRows = episodes.map { episode -> episode.copy(seasonNumber = season) }, episodeLoading = false, episodeError = null) }
         }.onFailure { error ->
             _state.update { it.copy(episodeRows = emptyList(), episodeLoading = false, episodeError = error.message?.take(140) ?: "Could not load episodes") }
         }
@@ -606,13 +634,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectSeason(season: Int) {
         val detail = _state.value.details ?: return
         if (season == detail.selectedSeason) return
+        episodeRequestId++
+        val hasTmdbSeason = detail.details?.seasons?.any { it.seasonNumber == season } == true
         _state.update {
             it.copy(
                 details = detail.copy(selectedSeason = season, selectedEpisode = 1),
-                episodeRows = emptyList(), episodeLoading = detail.details != null, episodeError = null,
+                episodeRows = if (hasTmdbSeason) emptyList() else it.episodeRows,
+                episodeLoading = hasTmdbSeason,
+                episodeError = null,
             )
         }
-        detail.details?.let { tmdb -> viewModelScope.launch { loadEpisodes(tmdb.id, season) } }
+        if (hasTmdbSeason) detail.details?.let { tmdb -> viewModelScope.launch { loadEpisodes(tmdb.id, season) } }
         loadStreams(detail.item, detail.details, season, 1)
     }
 
@@ -642,17 +674,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?: item.key.substringAfterLast(':').takeIf(String::isNotBlank)
             val protocolType = stremioType(item.mediaType)
             val id = base?.let { if (item.mediaType == "tv") "$it:$season:$episode" else it }
+            val streamTypes = if (item.mediaType == "live") listOf("tv", "channel", "live") else listOf(protocolType)
             val compatible = if (id == null) emptyList() else providers.mapNotNull { entity ->
                 val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest ?: return@mapNotNull null
-                if (!manifest.supports("stream", protocolType, id)) return@mapNotNull null
-                entity
+                val supportedType = streamTypes.firstOrNull { manifest.supports("stream", it, id) } ?: return@mapNotNull null
+                entity to supportedType
             }
             val outcomes = supervisorScope {
-                compatible.map { entity -> async {
-                    entity to runCatchingCancellable { graph.addonRepository.getStreams(entity, protocolType, id!!) }
+                compatible.map { (entity, resourceType) -> async {
+                    Triple(entity, resourceType, runCatchingCancellable { graph.addonRepository.getStreams(entity, resourceType, id!!) })
                 } }.awaitAll()
             }
-            val returned = outcomes.flatMap { (entity, result) -> result.getOrDefault(emptyList()).map { StreamChoice(entity.providerKey, entity.name, it, id!!, protocolType) } }
+            val returned = outcomes.flatMap { (entity, resourceType, result) ->
+                result.getOrDefault(emptyList()).map { StreamChoice(entity.providerKey, entity.name, it, id!!, resourceType) }
+            }
             // Keep provider-specific copies of the same URL: their auth headers and health may differ.
             val showTorrents = _state.value.showTorrentSources
             val unique = returned.asSequence().distinctBy { it.sourceKey }
@@ -660,23 +695,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .sortedWith(compareBy<StreamChoice> { providerPriority(it.providerName) }
                     .thenByDescending { it.advisoryRank }.thenByDescending { it.playableUrl != null })
                 .toList()
-            val failures = outcomes.count { it.second.isFailure }
+            val failures = outcomes.count { it.third.isFailure }
             val playable = unique.count(StreamChoice::isPlayable)
-            val outcomeByProvider = outcomes.associate { (entity, result) -> entity.providerKey to result }
+            val outcomeByProvider = outcomes.associateBy { it.first.providerKey }
             val endpointChecks = providers.map { entity ->
                 val manifest = (ManifestParser.parse(entity.manifestJson) as? ManifestParseResult.Valid)?.manifest
                 when {
                     id == null -> ProviderEndpointCheck(entity.name, "Not queried: no usable title ID", false)
                     manifest == null -> ProviderEndpointCheck(entity.name, "Not queried: invalid saved manifest", false)
-                    !manifest.supports("stream", protocolType, id) -> ProviderEndpointCheck(entity.name, "Not queried: does not support $protocolType / this ID", false)
+                    streamTypes.none { manifest.supports("stream", it, id) } -> ProviderEndpointCheck(entity.name, "Not queried: no compatible live/episode resource for this ID", false)
                     else -> {
-                        val result = outcomeByProvider[entity.providerKey]
+                        val outcome = outcomeByProvider[entity.providerKey]
+                        val resourceType = outcome?.second ?: streamTypes.first { manifest.supports("stream", it, id) }
+                        val result = outcome?.third
                         when {
                             result == null -> ProviderEndpointCheck(entity.name, "Not queried", false)
                             result.isSuccess -> {
                                 val streams = result.getOrNull().orEmpty()
                                 val playableCount = streams.count { stream ->
-                                    StreamChoice(entity.providerKey, entity.name, stream, id!!, protocolType).isPlayable
+                                    StreamChoice(entity.providerKey, entity.name, stream, id!!, resourceType).isPlayable
                                 }
                                 val setupUrl = streams.asSequence().mapNotNull { it.externalUrl }
                                     .mapNotNull { it.toHttpUrlOrNull()?.takeIf { url -> url.isHttps && url.username.isEmpty() && url.password.isEmpty() }?.toString() }
@@ -775,7 +812,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (positionMs < 15_000L) return
-        val episode = if (detail.item.mediaType == "tv") current.episodeRows.firstOrNull { it.episodeNumber == detail.selectedEpisode } else null
+        val episode = if (detail.item.mediaType == "tv") current.episodeRows.firstOrNull { it.seasonNumber == detail.selectedSeason && it.episodeNumber == detail.selectedEpisode } else null
         val entry = ContinueWatchingEntry(
             progressId = progressId,
             title = detail.item.title,
@@ -1323,7 +1360,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val progressId = "${choice.type}:${choice.mediaId}"
         val detail = _state.value.details
         val episode = detail?.takeIf { it.item.mediaType == "tv" }?.let { selected ->
-            val episodeTitle = _state.value.episodeRows.firstOrNull { it.episodeNumber == selected.selectedEpisode }?.name
+            val episodeTitle = _state.value.episodeRows.firstOrNull { it.seasonNumber == selected.selectedSeason && it.episodeNumber == selected.selectedEpisode }?.name
             "S${selected.selectedSeason} · E${selected.selectedEpisode}${episodeTitle?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()}"
         }
         val displayTitle = listOfNotNull(detail?.item?.title, episode).joinToString(" — ").ifBlank { choice.label }
@@ -1350,21 +1387,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value
         val detail = current.details ?: return
         if (detail.item.mediaType != "tv") return
-        val nextEpisode = current.episodeRows.sortedBy { it.episodeNumber }
+        val currentSeasonEpisodes = current.episodeRows.filter { it.seasonNumber == detail.selectedSeason }
+        val nextEpisode = currentSeasonEpisodes.sortedBy { it.episodeNumber }
             .firstOrNull { it.episodeNumber > detail.selectedEpisode }
         if (nextEpisode != null) {
             _state.update { it.copy(playerUrl = null, playerAudioUrl = null, playerAudioStream = null, playerSubtitles = emptyList(), details = detail.copy(selectedEpisode = nextEpisode.episodeNumber, streams = emptyList(), loading = true, error = null)) }
             loadStreams(detail.item, detail.details, detail.selectedSeason, nextEpisode.episodeNumber, autoPlay = true)
             return
         }
-        val nextSeason = detail.details?.seasons?.firstOrNull { it.seasonNumber > detail.selectedSeason }
+        val nextSeason = detail.availableSeasons.sorted().firstOrNull { it > detail.selectedSeason }
         if (nextSeason != null) {
-            _state.update { it.copy(playerUrl = null, playerAudioUrl = null, playerAudioStream = null, playerSubtitles = emptyList(), details = detail.copy(selectedSeason = nextSeason.seasonNumber, selectedEpisode = 1, streams = emptyList(), loading = true, error = null), episodeRows = emptyList()) }
+            val hasTmdbSeason = detail.details?.seasons?.any { it.seasonNumber == nextSeason } == true
+            _state.update { it.copy(playerUrl = null, playerAudioUrl = null, playerAudioStream = null, playerSubtitles = emptyList(), details = detail.copy(selectedSeason = nextSeason, selectedEpisode = 1, streams = emptyList(), loading = true, error = null), episodeRows = if (hasTmdbSeason) emptyList() else it.episodeRows, episodeLoading = hasTmdbSeason) }
             viewModelScope.launch {
-                detail.details?.let { metadata ->
-                    loadEpisodes(metadata.id, nextSeason.seasonNumber)
-                    loadStreams(detail.item, metadata, nextSeason.seasonNumber, 1, autoPlay = true)
-                }
+                if (hasTmdbSeason) detail.details?.let { metadata -> loadEpisodes(metadata.id, nextSeason) }
+                loadStreams(detail.item, detail.details, nextSeason, 1, autoPlay = true)
             }
         } else {
             _state.update { it.copy(toast = "No next episode is listed for this series.") }
@@ -1522,4 +1559,34 @@ private fun providerPriority(name: String): Int = when (name.trim().lowercase())
     else -> 10
 }
 
-private fun stremioType(mediaType: String): String = if (mediaType == "tv" || mediaType == "series") "series" else "movie"
+private fun parseAddonEpisodes(meta: JsonObject?): List<com.mihubx.app.data.TmdbEpisode> {
+    val videos = meta?.get("videos")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
+    return videos.mapNotNull { element ->
+        runCatching {
+            val video = element.asJsonObject
+            val videoId = video.get("id")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val season = video.get("season")?.takeIf { it.isJsonPrimitive }?.asInt ?: 1
+            val number = video.get("number")?.takeIf { it.isJsonPrimitive }?.asInt
+                ?: video.get("episode")?.takeIf { it.isJsonPrimitive }?.asInt
+                ?: videoId.substringAfterLast(':').toIntOrNull()
+                ?: return@runCatching null
+            if (number <= 0 || season < 0) return@runCatching null
+            com.mihubx.app.data.TmdbEpisode(
+                id = videoId.hashCode().toLong(),
+                episodeNumber = number,
+                name = video.get("title")?.takeIf { it.isJsonPrimitive }?.asString
+                    ?: video.get("name")?.takeIf { it.isJsonPrimitive }?.asString,
+                overview = video.get("overview")?.takeIf { it.isJsonPrimitive }?.asString,
+                seasonNumber = season,
+                imageUrl = video.get("thumbnail")?.takeIf { it.isJsonPrimitive }?.asString,
+            )
+        }.getOrNull()
+    }.distinctBy { it.seasonNumber to it.episodeNumber }
+        .sortedWith(compareBy<com.mihubx.app.data.TmdbEpisode> { it.seasonNumber }.thenBy { it.episodeNumber })
+}
+
+private fun stremioType(mediaType: String): String = when (mediaType) {
+    "tv", "series" -> "series"
+    "live" -> "tv"
+    else -> "movie"
+}

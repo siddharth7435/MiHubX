@@ -241,6 +241,7 @@ private fun tabVector(tab: MainTab) = when (tab) {
     MainTab.Home -> Icons.Filled.Home
     MainTab.Movies -> Icons.Filled.Movie
     MainTab.Series -> Icons.Filled.Tv
+    MainTab.Live -> Icons.Filled.Tv
     MainTab.Discover -> Icons.Filled.Explore
     MainTab.Search -> Icons.Filled.Search
     MainTab.Library -> Icons.Filled.FavoriteBorder
@@ -262,7 +263,7 @@ private fun NavigationRail(selected: MainTab, onSelect: (MainTab) -> Unit) {
                 Text("YOUR MEDIA UNIVERSE", color = Muted, fontSize = 7.sp, letterSpacing = 1.1.sp)
             }
         }
-        val tabs = listOf(MainTab.Home, MainTab.Movies, MainTab.Series, MainTab.Discover, MainTab.Search, MainTab.Library, MainTab.Addons, MainTab.Settings)
+        val tabs = listOf(MainTab.Home, MainTab.Movies, MainTab.Series, MainTab.Live, MainTab.Discover, MainTab.Search, MainTab.Library, MainTab.Addons, MainTab.Settings)
         tabs.forEach { tab ->
             var focused by remember { mutableStateOf(false) }
             val scale by animateFloatAsState(if (focused) 1.035f else 1f, label = "nav-focus")
@@ -286,7 +287,7 @@ private fun NavigationRail(selected: MainTab, onSelect: (MainTab) -> Unit) {
 
 @Composable
 private fun PhoneNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
-    val tabs = listOf(MainTab.Home, MainTab.Movies, MainTab.Series, MainTab.Discover, MainTab.Search, MainTab.Library, MainTab.Addons, MainTab.Settings)
+    val tabs = listOf(MainTab.Home, MainTab.Movies, MainTab.Series, MainTab.Live, MainTab.Discover, MainTab.Search, MainTab.Library, MainTab.Addons, MainTab.Settings)
     Row(
         Modifier.fillMaxWidth().height(62.dp).background(Color(0xFF0D1016))
             .horizontalScroll(rememberScrollState()).padding(horizontal = 7.dp, vertical = 5.dp),
@@ -314,6 +315,7 @@ private fun MainScreenContent(tab: MainTab, state: com.mihubx.app.AppUiState, vm
         MainTab.Home -> HomeScreen(state.homeSections, state.continueWatching, state.homeLoading, state.homeError, state.tmdbConfigured, vm, modifier)
         MainTab.Movies -> BrowseScreen("Movies", "movie", state.browse, state.genres, state.genreIndex, state.yearFilter, state.tmdbConfigured, vm, modifier)
         MainTab.Series -> BrowseScreen("Series", "tv", state.browse, state.genres, state.genreIndex, state.yearFilter, state.tmdbConfigured, vm, modifier)
+        MainTab.Live -> BrowseScreen("Live", "live", state.browse, emptyList(), -1, "", false, vm, modifier)
         MainTab.Discover -> BrowseScreen("Discover", "movie", state.browse, state.genres, state.genreIndex, state.yearFilter, state.tmdbConfigured, vm, modifier)
         MainTab.Search -> SearchScreen(state, vm, modifier)
         MainTab.Library -> LibraryScreen(state.library, vm, modifier)
@@ -509,11 +511,11 @@ private fun BrowseScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (tmdbConfigured) {
+                    if (tmdbConfigured && type != "live") {
                         if (genres.isNotEmpty()) ActionChip(genres.getOrNull(genreIndex)?.name ?: "All genres", onClick = { vm.rotateGenre(type) })
                         InputField(year, vm::setYearFilter, "Year", Modifier.width(96.dp))
                         ActionChip("APPLY", onClick = { vm.loadBrowse(type) })
-                    } else Text("ENABLED ADD-ON CATALOGS", color = Brass, fontSize = 9.sp, letterSpacing = .8.sp)
+                    } else Text(if (type == "live") "LIVE CHANNELS · ENABLED ADD-ONS" else "ENABLED ADD-ON CATALOGS", color = Brass, fontSize = 9.sp, letterSpacing = .8.sp)
                     Text("${page.page}/${page.totalPages}", color = Muted, fontSize = 10.sp)
                 }
             }
@@ -521,23 +523,26 @@ private fun BrowseScreen(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 10.dp)) {
                 Text(title, color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
                 Spacer(Modifier.width(28.dp))
-                if (tmdbConfigured) {
+                if (tmdbConfigured && type != "live") {
                     if (genres.isNotEmpty()) ActionChip(genres.getOrNull(genreIndex)?.name ?: "All genres", onClick = { vm.rotateGenre(type) })
                     Spacer(Modifier.width(12.dp))
                     InputField(year, vm::setYearFilter, "Year", Modifier.width(110.dp))
                     Spacer(Modifier.width(8.dp))
                     ActionChip("APPLY", onClick = { vm.loadBrowse(type) })
-                } else Text("ENABLED ADD-ON CATALOGS", color = Brass, fontSize = 9.sp, letterSpacing = .8.sp)
+                } else Text(if (type == "live") "LIVE CHANNELS · ENABLED ADD-ONS" else "ENABLED ADD-ON CATALOGS", color = Brass, fontSize = 9.sp, letterSpacing = .8.sp)
                 Spacer(Modifier.weight(1f))
                 Text("PAGE ${page.page} / ${page.totalPages}", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
             }
         }
         page.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(bottom = 10.dp)) }
-        if (page.loading && page.items.isEmpty()) StatusLine("Loading live titles…")
+        if (page.loading && page.items.isEmpty()) StatusLine(if (type == "live") "Loading live channels from enabled add-ons…" else "Loading titles…")
         if (page.items.isEmpty() && !page.loading && page.error == null) EmptyPanel(
-            "Nothing to show",
-            if (tmdbConfigured) "No titles were returned for these filters. Try clearing the year or genre."
-            else "Browsing uses enabled add-on catalogs. Stream-only add-ons cannot populate movie lists; install a provider that advertises catalogs or add a TMDB token.",
+            if (type == "live") "No live channels found" else "Nothing to show",
+            when {
+                type == "live" -> "Live channels depend on enabled add-ons that publish tv, channel, or live catalogs."
+                tmdbConfigured -> "No titles were returned for these filters. Try clearing the year or genre."
+                else -> "Browsing uses enabled add-on catalogs. Stream-only add-ons cannot populate movie lists; install a provider that advertises catalogs or add a TMDB token."
+            },
         )
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 22.dp)) {
             items(page.items.chunked(columns), key = { row -> row.firstOrNull()?.key ?: row.hashCode().toString() }) { row ->
@@ -635,6 +640,8 @@ private fun DetailsOverlay(
     val context = LocalContext.current
     val metadata = detail.details
     val seasons = metadata?.seasons.orEmpty()
+    val seasonNumbers = detail.availableSeasons.ifEmpty { seasons.map { it.seasonNumber }.filter { it > 0 } }
+    val visibleEpisodes = episodes.filter { it.seasonNumber == detail.selectedSeason }
     val item = metadata?.toMediaRef() ?: detail.item
     val compact = LocalConfiguration.current.screenWidthDp < 600
     var showAllSources by remember(detail.item.key, detail.selectedSeason, detail.selectedEpisode) { mutableStateOf(false) }
@@ -693,19 +700,19 @@ private fun DetailsOverlay(
                 val directors = crew.filter { it.job == "Director" }.take(4)
                 if (directors.isNotEmpty()) Text("Directed by ${directors.joinToString { it.name }}", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(bottom = 14.dp))
             }
-            if (seasons.isNotEmpty()) {
+            if (detail.item.mediaType == "tv" || seasonNumbers.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("SEASONS & EPISODES", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
-                    Text("S${detail.selectedSeason} · ${episodes.size} EPISODES", color = Brass, fontSize = 9.sp, letterSpacing = 1.sp)
+                    Text("S${detail.selectedSeason} · ${visibleEpisodes.size} EPISODES", color = Brass, fontSize = 9.sp, letterSpacing = 1.sp)
                 }
                 Spacer(Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(seasons.filter { it.seasonNumber > 0 }, key = { it.id }) { season ->
+                if (seasonNumbers.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(seasonNumbers, key = { it }) { season ->
                         ActionChip(
-                            "SEASON ${season.seasonNumber}",
-                            selected = season.seasonNumber == detail.selectedSeason,
-                            onClick = { vm.selectSeason(season.seasonNumber) },
+                            "SEASON $season",
+                            selected = season == detail.selectedSeason,
+                            onClick = { vm.selectSeason(season) },
                         )
                     }
                 }
@@ -715,13 +722,13 @@ private fun DetailsOverlay(
                 when {
                     episodeLoading -> StatusLine("Loading episodes…")
                     episodeError != null -> StatusLine(episodeError, warning = true)
-                    episodes.isEmpty() -> StatusLine("No episodes were returned for this season.")
+                    visibleEpisodes.isEmpty() -> StatusLine(episodeError ?: "No episodes were returned for this season.", warning = episodeError != null)
                     else -> LazyRow(
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 5.dp, horizontal = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        items(episodes, key = { it.id }) { episode ->
+                        items(visibleEpisodes, key = { it.id }) { episode ->
                             EpisodeCard(
                                 episode = episode,
                                 selected = episode.episodeNumber == detail.selectedEpisode,
@@ -799,7 +806,7 @@ private fun EpisodeCard(
         label = "episode-focus",
     )
     val shape = RoundedCornerShape(14.dp)
-    val stillUrl = episode.stillPath?.let { "https://image.tmdb.org/t/p/w500$it" } ?: fallbackPoster
+    val stillUrl = episode.imageUrl ?: episode.stillPath?.let { "https://image.tmdb.org/t/p/w500$it" } ?: fallbackPoster
     Column(
         Modifier.width(if (compact) 194.dp else 232.dp).graphicsLayer(scaleX = scale, scaleY = scale)
             .onFocusChanged { focused = it.isFocused }
