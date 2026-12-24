@@ -63,7 +63,7 @@ fun StreamBrowser(
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Text(
-            "PICK A QUALITY, THEN AN AUDIO LANGUAGE. PLAY BEST USES THE TOP AVAILABLE MATCH.",
+            "VIDEO AND AUDIO SOURCES ARE RANKED SEPARATELY. SOURCE LABELS ARE ADVERTISED, NOT MEASURED; REAL TRACK DETAILS APPEAR AFTER PLAYBACK STARTS.",
             color = BrowserMuted,
             fontSize = 10.sp,
             lineHeight = 14.sp,
@@ -163,9 +163,11 @@ private fun StreamSourceCard(choice: StreamChoice, selected: Boolean, failed: Bo
             else if (failed) Badge("FAILED", Color(0xFFE68A78))
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Badge("ADVERTISED · UNVERIFIED", BrowserRaised)
             sourceLanguages(choice).forEach { language -> Badge(language, BrowserRaised) }
             Badge(sourceAudio(choice), BrowserRaised)
             sourceHdr(choice)?.let { Badge(it, BrowserRaised) }
+            source3D(choice)?.let { Badge(it, BrowserRaised) }
             sourceCodec(choice)?.let { Badge(it, BrowserRaised) }
             Badge(if (choice.torrentPlayable) "P2P · CHECKED ON PLAY" else "URL REACHABLE", BrowserRaised)
             if (choice.advisoryRank.resolution == 0 || choice.advisoryRank.language == 0 || choice.advisoryRank.audio == 0) {
@@ -195,12 +197,12 @@ private fun Badge(text: String, background: Color) {
 }
 
 internal fun sourceQuality(choice: StreamChoice): String = when (choice.advisoryRank.resolution) {
-    6 -> "4K UHD"
-    5 -> "1440p QHD"
-    4 -> "1080p Full HD"
-    3 -> "720p HD"
-    2 -> "SD"
-    else -> "Quality unlisted"
+    6 -> "Advertised 4K UHD · unverified"
+    5 -> "Advertised 1440p QHD · unverified"
+    4 -> "Advertised 1080p Full HD · unverified"
+    3 -> "Advertised 720p HD · unverified"
+    2 -> "Advertised SD · unverified"
+    else -> "Quality unlisted · not measured"
 }
 
 internal fun sourceLanguages(choice: StreamChoice): List<String> {
@@ -257,6 +259,14 @@ internal fun sourceHdr(choice: StreamChoice): String? {
     }
 }
 
+private fun source3D(choice: StreamChoice): String? {
+    val text = sourceMetadata(choice)
+    return when {
+        Regex("\\b3d\\b|side[ .-]?by[ .-]?side|\\bsbs\\b|top[ .-]?and[ .-]?bottom").containsMatchIn(text) -> "3D (advertised)"
+        else -> null
+    }
+}
+
 private fun sourceCodec(choice: StreamChoice): String? {
     val text = sourceMetadata(choice)
     return when {
@@ -267,12 +277,12 @@ private fun sourceCodec(choice: StreamChoice): String? {
     }
 }
 
-internal fun qualityOrder(label: String): Int = when (label) {
-    "4K UHD" -> 0
-    "1440p QHD" -> 1
-    "1080p Full HD" -> 2
-    "720p HD" -> 3
-    "SD" -> 4
+internal fun qualityOrder(label: String): Int = when {
+    label.startsWith("Advertised 4K") -> 0
+    label.startsWith("Advertised 1440p") -> 1
+    label.startsWith("Advertised 1080p") -> 2
+    label.startsWith("Advertised 720p") -> 3
+    label.startsWith("Advertised SD") -> 4
     else -> 5
 }
 

@@ -590,19 +590,26 @@ fun PlayerOverlay(
                     Text("PAUSED", color = PlayerGold, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                     Spacer(Modifier.height(4.dp))
                     Text(title, color = Color.White, fontSize = if (compact) 13.sp else 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    val reportedAudio = audioStream ?: currentStream
-                    val audioLabel = when (reportedAudio?.advisoryRank?.audio) { 5 -> "Atmos"; 4 -> "7.1"; 3 -> "5.1"; 2 -> "Stereo"; else -> null }
-                    val languageLabel = when (reportedAudio?.advisoryRank?.language) { 3 -> "Hindi"; 2 -> "English"; else -> null }
-                    val reportedHeight = selectedVideo?.height ?: currentStream?.advisoryRank?.resolution?.let(::advertisedHeight) ?: 0
-                    val qualityLabel = when {
-                        reportedHeight >= 2160 -> "4K UHD"
-                        reportedHeight >= 1440 -> "QHD"
-                        reportedHeight >= 1080 -> "1080p FHD"
-                        reportedHeight >= 720 -> "720p HD"
-                        else -> null
-                    }
-                    val detailLine = listOfNotNull(year, qualityLabel, languageLabel, audioLabel, hdrLabel).joinToString(" · ")
-                    if (detailLine.isNotBlank()) Text(detailLine, color = Color.White.copy(alpha = .78f), fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val measuredResolution = selectedVideo?.let { format ->
+                        if (format.height > 0) "${format.width.takeIf { it > 0 }?.let { "${it}×" }.orEmpty()}${format.height}p measured"
+                        else "Video resolution not reported"
+                    } ?: "Video track not measured"
+                    val selectedAudio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { group ->
+                        (0 until group.length).filter { index -> group.isTrackSelected(index) }.map { group.getTrackFormat(it) }
+                    }.firstOrNull()
+                    val measuredVideoAttributes = selectedVideo?.let { format ->
+                        val codecs = format.codecs.orEmpty()
+                        val dolbyVision = codecs.contains("dvhe", true) || codecs.contains("dvh1", true) || format.sampleMimeType?.contains("dolby-vision", true) == true
+                        listOfNotNull(if (dolbyVision) "Dolby Vision reported by track" else null, hdrLabel?.let { "$it measured" }).joinToString(" · ")
+                    }.orEmpty()
+                    val measuredAudio = selectedAudio?.let { format ->
+                        val channels = when (format.channelCount) { 1 -> "mono"; 2 -> "stereo"; 6 -> "5.1"; 8 -> "7.1"; in 3..5 -> "${format.channelCount}ch"; else -> null }
+                        val language = format.language?.takeUnless { it.equals("und", true) }
+                        val atmos = format.codecs?.contains("joc", ignoreCase = true) == true || format.sampleMimeType == "audio/eac3-joc"
+                        listOfNotNull(language, channels, format.codecs?.takeIf(String::isNotBlank), if (atmos) "Atmos reported by track" else null).joinToString(" ").ifBlank { "Audio track details not reported" }
+                    } ?: "Audio track not measured"
+                    val detailLine = listOfNotNull(year, measuredResolution, measuredVideoAttributes.takeIf(String::isNotBlank), measuredAudio).joinToString(" · ")
+                    Text(detailLine, color = Color.White.copy(alpha = .78f), fontSize = 9.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     overview?.takeIf(String::isNotBlank)?.let {
                         Text(it, color = Color.White.copy(alpha = .68f), fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
                     }
@@ -1036,8 +1043,6 @@ private fun createMediaSourceFactory(context: Context, choice: StreamChoice?): D
     }
     return factory
 }
-
-private fun advertisedHeight(rank: Int): Int = when (rank) { 6 -> 2160; 5 -> 1440; 4 -> 1080; 3 -> 720; 2 -> 480; else -> 0 }
 
 private fun trackType(type: Int) = when (type) { C.TRACK_TYPE_VIDEO -> "VIDEO"; C.TRACK_TYPE_AUDIO -> "AUDIO"; C.TRACK_TYPE_TEXT -> "SUBTITLE"; else -> "TRACK" }
 private fun changeDelay(deltaMs: Long, offsetUs: AtomicLong, prefs: SharedPreferences, key: String) {

@@ -950,6 +950,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (requestId != playbackRequestId) return@launch
             playBestScannedCount = candidates.size
+            val videoLabelCount = candidates.count { it.rank.resolution > 0 }
+            val audioLabelCount = candidates.count { it.rank.language > 0 || it.rank.audio > 0 }
             if (candidates.isEmpty()) {
                 playBestResumePositionMs = null
                 playBestScanJob = null
@@ -963,7 +965,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
-            _state.update { it.copy(playbackStatus = "Ranking ${candidates.size} playable sources…") }
+            _state.update { it.copy(playbackStatus = "Separate advisory ranking: $videoLabelCount video-quality labels · $audioLabelCount audio/language labels. Real tracks are verified at playback startup.") }
             val plans = withContext(Dispatchers.IO) {
                 // A Hindi-labelled torrent is still a valid video candidate. Keep language
                 // preference on the separate audio input rather than excluding that video.
