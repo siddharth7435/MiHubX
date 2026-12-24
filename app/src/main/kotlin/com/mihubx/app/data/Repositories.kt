@@ -147,7 +147,6 @@ val providerPresets = listOf(
         "Searches the user's debrid cloud and advertises search/skip catalog extras. Configuration is required; this is not a standalone torrent engine.",
     ),
     ProviderPreset(
-    ProviderPreset(
         "NoTorrent", "https://addon.notorrent2.workers.dev/manifest.json", null,
         "Manifest advertises catalog/stream resources for IMDb and tmdb_ IDs; its listed catalogs do not declare a search extra. Results are third-party claims and are not verified by the manifest.",
     ),
