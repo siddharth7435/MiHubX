@@ -21,7 +21,7 @@ class FramexPayloadTest {
         assertEquals("https://media.example/video.m3u8", stream.url)
         assertTrue(stream.name.orEmpty().contains("2160p"))
         assertTrue(stream.name.orEmpty().contains("FVSTREAM 6"))
-        assertTrue(stream.title.orEmpty().contains("provider-advertised"))
+        assertTrue(stream.title.orEmpty().contains("Provider-advertised"))
         assertFalse(stream.title.orEmpty().contains("HDR"))
     }
 
