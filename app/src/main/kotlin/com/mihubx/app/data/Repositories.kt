@@ -160,6 +160,28 @@ val providerPresets = listOf(
     ),
 )
 
+/** Add-ons requested by the user. These are auto-installed once available; unreachable manifests are retried later. */
+val defaultAddonPresets = listOf(
+    ProviderPreset("FastCine", "https://addon.fastcine.cc/c/nbbh4zq3/manifest.json", null, "Manifest describes movie/series streams and catalogs. Configuration or provider-issued links may be needed; availability and rights are not verified."),
+    ProviderPreset("Moviezz", "https://moviezz.pxxl.pro/manifest.json", null, "Manifest describes movie/anime/live-TV catalogs and streams; it indicates configuration is required. The directory listing is not a separate add-on."),
+    ProviderPreset("Hyper", "https://hyper.stravo.site/local/manifest.json", null, "Manifest describes movie/series streams for supported metadata IDs. Returned streams and availability are unverified."),
+    ProviderPreset("CineMax Cloud", "https://cinemaxcloud.dpdns.org/manifest.json", null, "Manifest describes movie/series/TV catalogs, metadata and streams; configuration is required."),
+    ProviderPreset("FrostStream", "https://froststream.cc/manifest.json", null, "Manifest describes movie/series/TV resources and IPTV/provider configuration."),
+    ProviderPreset("TorrentClaw", "https://torrentclaw.com/api/stremio/manifest.json", null, "Manifest declares stream and metadata resources. Its debrid/provider claims and returned links are not verified."),
+    ProviderPreset("InfiniTerra", "https://stremio.infiniterra.live/manifest.json", null, "Configurable self-hosted torrent/debrid stream add-on, according to its manifest; account and source availability vary."),
+    ProviderPreset("IntroHater", "https://introhater.com/addon/manifest.json", null, "Intro-skip metadata utility; it does not provide video streams and may require configuration."),
+    ProviderPreset("PosterHub", "https://posters.darshshah.xyz/manifest.json", null, "Poster/rating/catalog metadata utility; manifest says it uses MDBList and may require configuration."),
+    ProviderPreset("LooStream", "https://loostream.watcher6.de5.net/manifest.json", null, "Manifest did not respond during the initial check. MiHubX will retry automatically later."),
+    ProviderPreset("Recommendr", "https://recommendr.lizaine.com/recommendr-integration/manifest.json", null, "Personalized catalog rows; profile/account setup is required."),
+    ProviderPreset("OurSubX", "https://oursubx.vercel.app/manifest.json", null, "Subtitle utility; the manifest indicates configuration/API keys are required."),
+    ProviderPreset("MammaMia", "https://mammamia-e5ib.onrender.com/fFNDfFNDX01GUHw=/manifest.json", null, "Manifest describes Italian movie/series/TV resources. Availability and returned links are unverified."),
+    ProviderPreset("ReelFern", "https://reelfern.me/manifest.json", null, "Movie recommendation catalogs; configuration is required."),
+    ProviderPreset("King Cine", "https://109-111-47-75.sslip.io/manifest.json", null, "Manifest describes Portuguese-language live-TV catalogs plus streams/subtitles."),
+    ProviderPreset("DhakaFlix", "https://dhakaflix-five.vercel.app/manifest.json", null, "Manifest describes regional movie/series/anime/wrestling catalogs; its description says BDIX ISP access may be needed."),
+    ProviderPreset("Armation", "https://armation.vercel.app/manifest.json", null, "Manifest did not respond during the initial check. MiHubX will retry automatically later."),
+    ProviderPreset("Local Subtitles Manager", "https://dennisrosa.github.io/stremio-local-subtitles-manager/manifest.json", null, "Subtitle-only utility; its description warns that reinstalling may be needed when the local IP changes."),
+)
+
 class AddonRepository(
     private val dao: AddonDao,
     private val secureStore: SecureTokenStore,
@@ -171,6 +193,13 @@ class AddonRepository(
     private val requestSlots = Semaphore(MAX_PARALLEL_ADDON_REQUESTS)
 
     fun observeProviders() = dao.observeAll()
+
+    suspend fun isInstalled(manifestUrl: String): Boolean = withContext(Dispatchers.IO) {
+        runCatchingCancellable {
+            val url = canonicalManifestUrl(manifestUrl)
+            dao.find(sha256(url)) != null
+        }.getOrDefault(false)
+    }
 
     suspend fun validateAndInstall(urlInput: String, configureUrlInput: String? = null): Result<ProviderRecord> = withContext(Dispatchers.IO) {
         runCatchingCancellable {

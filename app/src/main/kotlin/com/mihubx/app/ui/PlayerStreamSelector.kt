@@ -122,7 +122,7 @@ fun PlayerStreamSelector(
                 Text("No ${selectedLanguage.ifBlank { "language" }} source is available at ${selectedQuality.ifBlank { "this quality" }}. Choose another option.", color = Color(0xFFE8B6A9), fontSize = 11.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("PLAY BEST ranks every loaded playable result immediately, then verifies up to 8 top starts for real tracks. Non-seekable sources can play from the beginning; playback won’t switch after it starts.", color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                Text("PLAY BEST ranks loaded results immediately and tries ranked startup options until one exposes real tracks or the bounded list is exhausted. Non-seekable sources can play from the beginning; playback won’t switch after it starts.", color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
                 SelectorPill("COMBINE", selected = false, onClick = ::combineSelected)
                 SelectorPill("PLAY BEST", selected = false, onClick = onPlayBest)
             }

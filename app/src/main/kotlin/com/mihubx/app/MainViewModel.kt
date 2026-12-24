@@ -1,12 +1,14 @@
 package com.mihubx.app
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihubx.app.data.AppGraph
 import com.mihubx.app.data.BrowsePageState
 import com.mihubx.app.data.ContinueWatchingEntry
 import com.mihubx.app.data.ContinueWatchingStore
+import com.mihubx.app.data.defaultAddonPresets
 import com.mihubx.app.data.DetailState
 import com.mihubx.app.data.GenreFilter
 import com.mihubx.app.data.HomeSection
@@ -47,7 +49,7 @@ private data class PlayBestPlan(val video: StreamChoice, val audio: StreamChoice
 private data class RankedPlayBestChoice(val choice: StreamChoice, val rank: StreamAdvisoryRank, val direct: Boolean)
 private data class RankedPlayBestPair(val video: RankedPlayBestChoice, val audio: RankedPlayBestChoice)
 
-private const val MAX_PLAY_BEST_START_ATTEMPTS = 8
+private const val DEFAULT_ADDON_RETRY_DELAY_MS = 12L * 60L * 60L * 1000L
 private const val MAX_PLAY_BEST_PAIR_HEADSTART = 3
 private const val MAX_PLAY_BEST_PAIR_CANDIDATES = 24
 
@@ -112,6 +114,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var browseJob: Job? = null
     private var homeLoadJob: Job? = null
     private var providerCatalogJob: Job? = null
+    private var defaultAddonSetupJob: Job? = null
     private var streamScanJob: Job? = null
     private var searchRequestId = 0L
     private var browseRequestId = 0L
@@ -167,6 +170,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (_state.value.tmdbConfigured) loadHome()
         if (_state.value.tab == MainTab.Home) loadProviderCatalogs()
+        ensureDefaultAddonsInstalled()
+    }
+
+    private fun ensureDefaultAddonsInstalled() {
+        if (defaultAddonSetupJob?.isActive == true) return
+        val preferences = getApplication<Application>().getSharedPreferences("mihubx_addon_defaults", Context.MODE_PRIVATE)
+        defaultAddonSetupJob = viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val pending = mutableListOf<ProviderPreset>()
+            for (preset in defaultAddonPresets) {
+                if (preferences.getLong(defaultAddonRetryKey(preset), 0L) <= now &&
+                    !graph.addonRepository.isInstalled(preset.manifestUrl)
+                ) pending += preset
+            }
+            if (pending.isEmpty()) return@launch
+            _state.update { it.copy(providerMessage = "Setting up ${pending.size} requested add-ons in the background…") }
+            val outcomes = supervisorScope {
+                pending.map { preset ->
+                    async(Dispatchers.IO) {
+                        val result = graph.addonRepository.validateAndInstall(preset.manifestUrl, preset.configureUrl)
+                        val retryKey = defaultAddonRetryKey(preset)
+                        if (result.isSuccess) preferences.edit().remove(retryKey).apply()
+                        else preferences.edit().putLong(retryKey, System.currentTimeMillis() + DEFAULT_ADDON_RETRY_DELAY_MS).apply()
+                        preset.name to result.isSuccess
+                    }
+                }.awaitAll()
+            }
+            val installed = outcomes.count { it.second }
+            val unavailable = outcomes.filterNot { it.second }.map { it.first }
+            if (installed > 0) loadProviderCatalogs()
+            val message = when {
+                unavailable.isEmpty() -> "${installed} requested add-ons installed. Stream results still depend on each provider's configuration and availability."
+                installed == 0 -> "Requested add-ons could not be reached: ${unavailable.joinToString()}. MiHubX will retry in 12 hours; you can also retry from Suggested Manifests."
+                else -> "$installed requested add-ons installed; unavailable for now: ${unavailable.joinToString()}. Automatic retry in 12 hours."
+            }
+            _state.update { it.copy(providerMessage = message) }
+        }
+    }
+
+    private fun defaultAddonRetryKey(preset: ProviderPreset): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(preset.manifestUrl.toByteArray())
+        return "retry_" + digest.joinToString("") { "%02x".format(it) }
     }
 
     private val tabHistory = mutableListOf<MainTab>()
@@ -733,8 +778,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val plans = withContext(Dispatchers.IO) {
                 // A Hindi-labelled torrent is still a valid video candidate. Keep language
                 // preference on the separate audio input rather than excluding that video.
-                // Pair planning only ever gets eight startup attempts, so cap each ranked side
-                // before forming combinations instead of materializing a potentially huge N² list.
+                // Cap both ranked sides before forming combinations, then cap startup plans too:
+                // Play Best can try more than eight options without creating an unbounded failover chain.
                 val videoCandidates = candidates.asSequence()
                     .filter { it.rank.resolution > 0 }
                     .take(MAX_PLAY_BEST_PAIR_CANDIDATES)
@@ -769,7 +814,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .filter { it.direct || it.choice.sourceIdentity() in allowedTorrentIds }
                     .map { PlayBestPlan(it.choice) }
                     .toList()
-                pairs.take(MAX_PLAY_BEST_PAIR_HEADSTART) + singles + pairs.drop(MAX_PLAY_BEST_PAIR_HEADSTART)
+                (pairs.take(MAX_PLAY_BEST_PAIR_HEADSTART) + singles + pairs.drop(MAX_PLAY_BEST_PAIR_HEADSTART))
+                    .take(MAX_PLAY_BEST_PAIR_CANDIDATES)
             }
             withContext(Dispatchers.Main.immediate) {
                 if (requestId != playbackRequestId) return@withContext
@@ -790,7 +836,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun advancePlayBestPlan(reason: String? = null) {
         if (!playBestSessionActive) return
-        if (playBestPlanIndex >= playBestPlans.size || playBestAttemptsStarted >= MAX_PLAY_BEST_START_ATTEMPTS) {
+        if (playBestPlanIndex >= playBestPlans.size) {
             playBestSessionActive = false
             playBestPlans = emptyList()
             playBestResumePositionMs = null

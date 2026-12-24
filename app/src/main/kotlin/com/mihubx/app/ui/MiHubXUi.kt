@@ -741,7 +741,7 @@ private fun DetailsOverlay(
                     }
                     if (detail.loading) Text("SEARCHING…", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
                 }
-                Text("PLAY BEST ranks every loaded playable result immediately, then verifies up to 8 top starts for real tracks. Non-seekable sources can still play from the beginning. Change quality and language in the player; torrent availability depends on peers and network conditions.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("PLAY BEST ranks loaded results immediately, then tries ranked startup options until one exposes real tracks or the bounded list is exhausted. Non-seekable sources can still play from the beginning. It will not switch after playback starts; torrent availability depends on peers and network conditions.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
                 detail.error?.let { StatusLine(it, warning = true, modifier = Modifier.padding(top = 10.dp)) }
                 if (!detail.loading && detail.streams.isEmpty() && detail.error == null) Text("No stream results were returned.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                 if (detail.streams.isNotEmpty()) {
@@ -847,7 +847,7 @@ private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (compact) 16.dp else 34.dp, vertical = 8.dp)) {
         Text("Add-ons", color = Paper, fontSize = 27.sp, fontWeight = FontWeight.Light)
         Spacer(Modifier.height(6.dp))
-        Text("Install Stremio-compatible manifests. Provider URLs are stored encrypted on this device; remote manifests and results are untrusted. Catalog search only works when a provider explicitly declares it. Install sources only when you are authorized to use them.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.widthIn(max = 850.dp))
+        Text("Your 18 supplied manifest URLs are set up automatically in the background; unreachable manifests are retried every 12 hours. Provider URLs are stored encrypted on this device; remote manifests and results are untrusted. Catalog search only works when a provider explicitly declares it. Some add-ons need provider-side configuration, and returned links may not work.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.widthIn(max = 850.dp))
         SectionPanel(
             "ONE MORE OPTION · INTERNET ARCHIVE",
             "I found a community Stremio add-on that searches Internet Archive by IMDb ID. Its current README documents local/self-hosted deployment, not a shared hosted manifest, so I did not invent a one-click URL. Archive uploads vary in rights, quality and availability.",
