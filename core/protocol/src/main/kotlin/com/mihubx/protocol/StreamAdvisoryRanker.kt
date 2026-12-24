@@ -26,7 +26,7 @@ object StreamAdvisoryRanker {
         val advertised = listOfNotNull(stream.name, stream.title, stream.description, filename).joinToString(" ")
         val text = advertised.lowercase()
         val resolution = when {
-            Regex("(?<!\\d)(2160\\s*p?|3840\\s*[x×]\\s*2160|4\\s*k|uhd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 6
+            Regex("(?<![a-z0-9])(?:4320\\s*p?|7680\\s*[x×]\\s*4320|8\\s*k|2160\\s*p?|3840\\s*[x×]\\s*2160|4\\s*k|ultra[ -]*hd|uhd)(?![a-z0-9])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 6
             Regex("(?<!\\d)(1440\\s*p?|2560\\s*[x×]\\s*1440|2\\s*k)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 5
             Regex("(?<!\\d)(1080\\s*[pi]?|fhd|full\\s*hd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 4
             Regex("(?<!\\d)(720\\s*p?|hd)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 3
@@ -59,7 +59,7 @@ object StreamAdvisoryRanker {
                 language == 1 && Regex("\\boriginal\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> add("Original audio listed")
                 language == 1 -> add("Other or multiple languages listed")
             }
-            add(when (resolution) { 6 -> "Advertised 4K/2160p"; 5 -> "Advertised 1440p/2K"; 4 -> "Advertised 1080p"; 3 -> "Advertised 720p"; 2 -> "Advertised SD"; else -> "Resolution not specified" })
+            add(when (resolution) { 6 -> "Advertised 4K or higher/2160p+"; 5 -> "Advertised 1440p/2K"; 4 -> "Advertised 1080p"; 3 -> "Advertised 720p"; 2 -> "Advertised SD"; else -> "Resolution not specified" })
         }
         return StreamAdvisoryRank(resolution, audio, language, provider, tags)
     }

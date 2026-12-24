@@ -138,6 +138,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 title = state.playerTitle,
                 choice = state.playerStream!!,
                 onClose = viewModel::closePlayer,
+                onLoadFailed = { reason -> viewModel.onStreamFailed(state.playerStream!!, null, reason, 0L) },
                 modifier = Modifier.fillMaxSize(),
             )
             state.playerUrl != null -> PlayerOverlay(

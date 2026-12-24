@@ -45,8 +45,12 @@ data class MeasuredAudioTrack(
 data class SourceTrackScan(
     val hasVideoTrack: Boolean,
     val videoDecoded: Boolean = false,
+    /** Decoded output dimensions, or a best-track fallback when no frame was decoded. */
     val width: Int = 0,
     val height: Int = 0,
+    /** Largest dimensions reported in Media3's supported source tracks (may exceed the decoded frame). */
+    val trackWidth: Int = 0,
+    val trackHeight: Int = 0,
     val videoCodec: String? = null,
     val hdr: String? = null,
     val dolbyVision: Boolean = false,
@@ -54,6 +58,7 @@ data class SourceTrackScan(
     val audioTracks: List<MeasuredAudioTrack> = emptyList(),
 ) {
     val pixelCount: Long get() = if (videoDecoded) width.toLong() * height.toLong() else 0L
+    val trackPixelCount: Long get() = trackWidth.toLong() * trackHeight.toLong()
 }
 
 data class StreamChoice(

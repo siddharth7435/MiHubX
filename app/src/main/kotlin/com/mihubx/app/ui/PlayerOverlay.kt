@@ -226,10 +226,10 @@ fun PlayerOverlay(
     val isTorrentStream = currentStream?.torrentPlayable == true || audioStream?.torrentPlayable == true
     val targetBufferBytes = remember(context, isTorrentStream) {
         val heapClassMb = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.memoryClass ?: 256
-        val percent = if (isTorrentStream) 25L else 20L
-        val upperBound = if (isTorrentStream) 128L else 96L
+        val percent = if (isTorrentStream) 18L else 14L
+        val upperBound = if (isTorrentStream) 96L else 64L
         (heapClassMb.toLong() * 1024L * 1024L * percent / 100L)
-            .coerceIn(24L * 1024L * 1024L, upperBound * 1024L * 1024L).toInt()
+            .coerceIn(16L * 1024L * 1024L, upperBound * 1024L * 1024L).toInt()
     }
     val loadControl = remember(targetBufferBytes, isTorrentStream) {
         // Torrent swarms are bursty: build about 90 seconds of runway before rebuffering,
@@ -437,7 +437,7 @@ fun PlayerOverlay(
                 onProgress(progressId, pos, total)
             }
             player.removeListener(listener)
-            player.release()
+            runCatching { player.release() }
         }
     }
     DisposableEffect(lifecycleOwner, player) {

@@ -59,8 +59,25 @@ fun PlayerStreamSelector(
     val audioOf: (StreamChoice) -> String = { choice -> sourceAudio(choice, sourceTrackScans[choice.sourceKey]) }
     val hdrOf: (StreamChoice) -> String? = { choice -> sourceHdr(choice, sourceTrackScans[choice.sourceKey]) }
     val current = candidates.firstOrNull { it.sourceKey == currentSourceKey }
+    fun resolutionPriority(choice: StreamChoice): Int {
+        val scan = sourceTrackScans[choice.sourceKey]
+        if (scan != null && !scan.hasVideoTrack) return -1
+        val height = scan?.trackHeight?.takeIf { it > 0 } ?: scan?.takeIf { it.videoDecoded }?.height
+        return when {
+            height == null -> choice.advisoryRank.resolution
+            height >= 2160 -> 6
+            height >= 1440 -> 5
+            height >= 1080 -> 4
+            height >= 720 -> 3
+            else -> 2
+        }
+    }
     val best = current ?: candidates.maxWithOrNull(
-        compareBy<StreamChoice> { sourceTrackScans[it.sourceKey]?.pixelCount ?: 0L }.thenBy { it.advisoryRank },
+        compareBy<StreamChoice> { resolutionPriority(it) }
+            .thenBy { sourceTrackScans[it.sourceKey]?.let { scan -> maxOf(scan.trackPixelCount, scan.pixelCount) } ?: 0L }
+            .thenBy { it.advisoryRank.language }
+            .thenBy { it.advisoryRank.audio }
+            .thenBy { it.advisoryRank.provider },
     )
     val qualities = candidates.map(qualityOf).distinct().sortedBy(::qualityOrder)
     val languages = candidates.flatMap(languagesOf).distinct().sortedBy(::languageOrder)
@@ -130,7 +147,7 @@ fun PlayerStreamSelector(
                 Text("No ${selectedLanguage.ifBlank { "language" }} source is available at ${selectedQuality.ifBlank { "this quality" }}. Choose another option.", color = Color(0xFFE8B6A9), fontSize = 11.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("PLAY BEST briefly opens direct URLs muted, decodes a video frame when possible, then ranks decoded output size and Media3-reported audio tracks. Track-only URLs are marked unverified fallbacks; torrents are not pre-opened. A working source is kept; failover follows only after a fatal error.",  color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                Text("PLAY BEST briefly opens eligible direct URLs muted. It ranks provider resolution claims as advisory until Media3 reports track dimensions; decoded-frame size is shown separately. Embed pages and torrents remain fallback-only, without Media3 verification. A working source is kept; failover follows only after a fatal error.",  color = SelectorMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
                 SelectorPill("COMBINE", selected = false, onClick = ::combineSelected)
                 SelectorPill("PLAY BEST", selected = false, onClick = onPlayBest)
             }

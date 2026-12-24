@@ -42,6 +42,12 @@ class StreamAdvisoryRankerTest {
         assertEquals(6, fromFilename.resolution)
     }
 
+    @Test fun recognizesFourKAndHigherResolutionLabels() {
+        listOf("4K+", "2160p", "4320p", "8K UHD").forEach { label ->
+            assertEquals(6, StreamAdvisoryRanker.rank(AddonStream(title = label), "Any").resolution)
+        }
+    }
+
     @Test fun plavioWinsOnlyWhenAdvertisedQualityIsOtherwiseEqual() {
         val plavio = StreamAdvisoryRanker.rank(AddonStream(title = "2160p 7.1 Hindi"), "PlavioHD")
         val torrentio = StreamAdvisoryRanker.rank(AddonStream(title = "2160p 7.1 Hindi"), "Torrentio")

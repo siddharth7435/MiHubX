@@ -45,12 +45,22 @@ fun FlixEmbedPlayer(
     title: String,
     choice: StreamChoice,
     onClose: () -> Unit,
+    onLoadFailed: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var webView by remember(url) { mutableStateOf<WebView?>(null) }
     var pageError by remember(url) { mutableStateOf<String?>(null) }
     var loading by remember(url) { mutableStateOf(true) }
+    var failureReported by remember(url) { mutableStateOf(false) }
+    fun reportLoadFailure(message: String) {
+        loading = false
+        pageError = message
+        if (!failureReported) {
+            failureReported = true
+            onLoadFailed(message)
+        }
+    }
     val loadTimeoutHandler = remember(url) { Handler(Looper.getMainLooper()) }
     var loadTimeoutRunnable by remember(url) { mutableStateOf<Runnable?>(null) }
     BackHandler(onBack = onClose)
@@ -94,6 +104,7 @@ fun FlixEmbedPlayer(
             }
             Button(onClick = {
                 pageError = null
+                failureReported = false
                 loading = true
                 webView?.reload()
             }, enabled = webView != null) { Text("Reload") }
@@ -127,10 +138,10 @@ fun FlixEmbedPlayer(
                                 loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
                                 loading = true
                                 pageError = null
+                                failureReported = false
                                 val currentView = view ?: return
                                 val timeout = Runnable {
-                                    loading = false
-                                    pageError = "The embedded player did not finish opening. Reload it or close this player."
+                                    reportLoadFailure("The embedded player did not finish opening. Reload it or close this player.")
                                     runCatching { currentView.stopLoading() }
                                 }
                                 loadTimeoutRunnable = timeout
@@ -156,8 +167,7 @@ fun FlixEmbedPlayer(
                                 if (request?.isForMainFrame == true) {
                                     loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
                                     loadTimeoutRunnable = null
-                                    loading = false
-                                    pageError = "The embedded provider page could not be loaded. Check its availability and network access, then reload."
+                                    reportLoadFailure("The embedded provider page could not be loaded. Check its availability and network access, then reload.")
                                 }
                             }
 
@@ -169,8 +179,7 @@ fun FlixEmbedPlayer(
                                 if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
                                     loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
                                     loadTimeoutRunnable = null
-                                    loading = false
-                                    pageError = "The embedded provider returned HTTP ${errorResponse?.statusCode}. Reload or choose another source."
+                                    reportLoadFailure("The embedded provider returned HTTP ${errorResponse?.statusCode}. Reload or choose another source.")
                                 }
                             }
                         }

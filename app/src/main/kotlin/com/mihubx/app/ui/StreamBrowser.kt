@@ -68,7 +68,7 @@ fun StreamBrowser(
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Text(
-            "QUALITY SCANS CHECK ONLY UNLISTED, 4K, AND 1080P DIRECT SOURCES. PROVIDER LABELS ARE CLAIMS UNTIL VERIFIED; TORRENTS AND EMBED PLAYERS ARE NOT MEDIA3-PREFLIGHTED.",
+            "QUALITY SCANS CHECK ONLY UNLISTED, 4K+, AND 1080P DIRECT SOURCES. PROVIDER LABELS ARE CLAIMS UNTIL VERIFIED; TORRENTS AND EMBED PLAYERS ARE NOT MEDIA3-PREFLIGHTED.",
             color = BrowserMuted,
             fontSize = 10.sp,
             lineHeight = 14.sp,
@@ -185,7 +185,11 @@ private fun StreamSourceCard(choice: StreamChoice, selected: Boolean, failed: Bo
                 Badge(if (measured.videoDecoded) "VIDEO FRAME DECODED · AUDIO TRACKS REPORTED" else "MEDIA3 TRACK REPORT · NOT DECODED", BrowserRaised)
                 if (measured.hasVideoTrack) {
                     val reportedDimensions = if (measured.height > 0) "${measured.width.takeIf { it > 0 }?.let { "${it}×" }.orEmpty()}${measured.height}p" else "VIDEO · RESOLUTION UNKNOWN"
-                    Badge(if (measured.videoDecoded) reportedDimensions else "Track reports $reportedDimensions", BrowserRaised)
+                    Badge(if (measured.videoDecoded) "Decoded $reportedDimensions" else "Track reports $reportedDimensions", BrowserRaised)
+                    if (measured.videoDecoded && measured.trackHeight > measured.height) {
+                        val trackDimensions = if (measured.trackWidth > 0) "${measured.trackWidth}×${measured.trackHeight}" else "${measured.trackHeight}p"
+                        Badge("Track reports up to ${resolutionLabel(measured.trackHeight)} · $trackDimensions", BrowserRaised)
+                    }
                     measured.hdr?.let { Badge("Track reports $it", BrowserRaised) }
                     if (measured.dolbyVision) Badge("Dolby Vision · track codec", BrowserRaised)
                     measured.stereo3D?.let { Badge("3D $it · stereo mode reported", BrowserRaised) }
@@ -222,26 +226,38 @@ private fun Badge(text: String, background: Color) {
     )
 }
 
+private fun resolutionLabel(height: Int): String = when {
+    height >= 4320 -> "8K UHD"
+    height >= 2160 -> "4K UHD"
+    height >= 1440 -> "1440p QHD"
+    height >= 1080 -> "1080p Full HD"
+    height >= 720 -> "720p HD"
+    height > 0 -> "SD"
+    else -> "resolution unknown"
+}
+
 internal fun sourceQuality(choice: StreamChoice, measured: SourceTrackScan? = null): String {
     if (measured != null) {
         if (!measured.hasVideoTrack) return "No video track · Media3 scan"
+        val trackHeight = measured.trackHeight.takeIf { it > 0 } ?: measured.height
+        val trackWidth = measured.trackWidth.takeIf { it > 0 } ?: measured.width
+        val trackTier = resolutionLabel(trackHeight)
+        val trackDimensions = if (trackWidth > 0 && trackHeight > 0) "${trackWidth}×$trackHeight" else "${trackHeight}p"
         if (!measured.videoDecoded) {
-            return if (measured.height > 0) "Track reports ${measured.height}p · not decoded" else "Video track reported · not decoded"
+            return if (trackHeight > 0) "Track reports $trackTier · $trackDimensions · not decoded" else "Video track reported · not decoded"
         }
-        val height = measured.height
-        if (height <= 0) return "Decoded video · resolution not reported"
-        val tier = when {
-            height >= 2160 -> "4K UHD"
-            height >= 1440 -> "1440p QHD"
-            height >= 1080 -> "1080p Full HD"
-            height >= 720 -> "720p HD"
-            else -> "SD"
+        val decodedHeight = measured.height
+        if (decodedHeight <= 0) return "Decoded video · resolution not reported"
+        val decodedTier = resolutionLabel(decodedHeight)
+        val decodedDimensions = if (measured.width > 0) "${measured.width}×$decodedHeight" else "${decodedHeight}p"
+        return if (trackHeight > decodedHeight) {
+            "Track reports up to $trackTier · frame decoded $decodedDimensions"
+        } else {
+            "Decoded $decodedTier · $decodedDimensions"
         }
-        val dimensions = if (measured.width > 0) "${measured.width}×${height}" else "${height}p"
-        return "Measured $tier · $dimensions"
     }
     return when (choice.advisoryRank.resolution) {
-        6 -> "Advertised 4K UHD · unverified"
+        6 -> "Advertised 4K or higher · unverified"
         5 -> "Advertised 1440p QHD · unverified"
         4 -> "Advertised 1080p Full HD · unverified"
         3 -> "Advertised 720p HD · unverified"
@@ -355,11 +371,11 @@ private fun sourceCodec(choice: StreamChoice): String? {
 }
 
 internal fun qualityOrder(label: String): Int = when {
-    label.startsWith("Measured 4K") || label.startsWith("Advertised 4K") -> 0
-    label.startsWith("Measured 1440p") || label.startsWith("Advertised 1440p") -> 1
-    label.startsWith("Measured 1080p") || label.startsWith("Advertised 1080p") -> 2
-    label.startsWith("Measured 720p") || label.startsWith("Advertised 720p") -> 3
-    label.startsWith("Measured SD") || label.startsWith("Advertised SD") -> 4
+    label.contains("8K", true) || label.contains("4K", true) -> 0
+    label.contains("1440p", true) -> 1
+    label.contains("1080p", true) -> 2
+    label.contains("720p", true) -> 3
+    label.endsWith("SD", true) -> 4
     else -> 5
 }
 

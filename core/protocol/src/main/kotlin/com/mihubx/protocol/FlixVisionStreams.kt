@@ -137,9 +137,16 @@ object FlixVisionStreams {
             } ?: return@forEach
             if (!url.isHttps || !url.host.isFlixVisionHost() || url.username.isNotEmpty() || url.password.isNotEmpty()) return@forEach
             if (!url.encodedPath.startsWith("/api/s/")) return@forEach
+            val qualityClaim = url.queryParameter("quality")?.trim()?.take(48)?.takeIf { claim ->
+                StreamAdvisoryRanker.rank(AddonStream(name = claim), PROVIDER_NAME).resolution > 0
+            }
+            val qualityLabel = qualityClaim ?: "resolution not reported"
+            val qualitySuffix = if (qualityClaim == null) "" else " · provider claim, unverified"
+            val qualityDescription = qualityClaim?.let { "Provider-reported quality: $it; this is unverified until stream tracks are inspected." }
+                ?: "FlixVision did not report a resolution in the page source; inspect stream tracks after playback starts."
             results[url.toString()] = AddonStream(
-                name = "$PROVIDER_NAME · Direct · resolution not reported",
-                title = "Direct source from FlixVision's FVSTREAM 5 flow. Quality and tracks are not advertised; inspect after playback starts.",
+                name = "$PROVIDER_NAME · Direct · $qualityLabel$qualitySuffix",
+                title = "Direct source from FlixVision's FVSTREAM 5 flow. $qualityDescription",
                 url = url.toString(), headers = mapOf("Referer" to watchUrl.toString()),
             )
         }

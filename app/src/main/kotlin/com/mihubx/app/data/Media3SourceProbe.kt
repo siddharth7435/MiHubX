@@ -11,11 +11,12 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -35,7 +36,13 @@ internal suspend fun probeDirectSource(
     return withTimeoutOrNull(timeoutMs) {
         val appContext = context.applicationContext
         val player = withContext(Dispatchers.Main.immediate) {
+            val probeLoadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(750, 3_000, 250, 750)
+                .setTargetBufferBytes(12 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
             ExoPlayer.Builder(appContext)
+                .setLoadControl(probeLoadControl)
                 .setMediaSourceFactory(createMediaSourceFactory(appContext, choice, probe = true))
                 .build().apply { volume = 0f }
         }
@@ -66,23 +73,8 @@ internal suspend fun probeDirectSource(
                             metadataFallback = Runnable { finish(scan) }.also { handler.postDelayed(it, 2_000L) }
                         }
                     }
-                    var maximumTrackRequested = false
                     val listener = object : Player.Listener {
                         override fun onTracksChanged(tracks: Tracks) {
-                            val supportedVideo = tracks.groups.asSequence()
-                                .filter { it.type == C.TRACK_TYPE_VIDEO }
-                                .flatMap { group -> (0 until group.length).asSequence().filter(group::isTrackSupported).map { group to it } }
-                                .maxByOrNull { (group, index) ->
-                                    val format = group.getTrackFormat(index)
-                                    format.width.toLong() * format.height.toLong()
-                                }
-                            if (supportedVideo != null && !maximumTrackRequested && !supportedVideo.first.isTrackSelected(supportedVideo.second)) {
-                                maximumTrackRequested = true
-                                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                    .setOverrideForType(TrackSelectionOverride(supportedVideo.first.mediaTrackGroup, supportedVideo.second))
-                                    .build()
-                            }
                             inspectReadyTracks()
                         }
 
@@ -108,10 +100,11 @@ internal suspend fun probeDirectSource(
                 }
             }
         } finally {
-            withContext(Dispatchers.Main.immediate) {
-                player.release()
-                outputSurface?.release()
-                texture?.release()
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                runCatching { player.stop() }
+                runCatching { player.release() }
+                runCatching { outputSurface?.release() }
+                runCatching { texture?.release() }
             }
         }
     }
@@ -170,6 +163,8 @@ private fun scanTracks(tracks: Tracks, decodedWidth: Int = 0, decodedHeight: Int
         videoDecoded = decodedWidth > 0 && decodedHeight > 0,
         width = if (decodedWidth > 0) decodedWidth else bestVideo?.width?.coerceAtLeast(0) ?: 0,
         height = if (decodedHeight > 0) decodedHeight else bestVideo?.height?.coerceAtLeast(0) ?: 0,
+        trackWidth = bestVideo?.width?.coerceAtLeast(0) ?: 0,
+        trackHeight = bestVideo?.height?.coerceAtLeast(0) ?: 0,
         videoCodec = codec,
         hdr = transfer,
         dolbyVision = dolbyVision,
