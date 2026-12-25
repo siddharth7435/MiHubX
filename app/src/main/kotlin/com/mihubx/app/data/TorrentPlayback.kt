@@ -73,8 +73,8 @@ internal object TorrentPlayback {
         infoHash: String,
         sources: List<String>,
         fileIndexHint: Int?,
-        onPeerProgress: (PeerProgress) -> Unit = {},
         preserveBackgroundPrefetch: Boolean = false,
+        onPeerProgress: (PeerProgress) -> Unit = {},
     ): String {
         // Invalidate unrelated background workers before touching the playback selection.
         if (!preserveBackgroundPrefetch) cancelPrefetch()
@@ -111,7 +111,7 @@ internal object TorrentPlayback {
         val end = ((torrent.fileOffset + bytes - 1L) / torrent.pieceLength).toInt()
         if (active?.hash == torrent.hash) return (start..end).all(torrent.handle::havePiece)
         torrent.handle.resume()
-        try {
+        return try {
             awaitPieces(torrent, start, end, FIRST_PIECE_TIMEOUT_MS, onPeerProgress, expectedGeneration)
             check(torrent.file.isFile) { "The startup buffer arrived, but the media file was not created." }
             true
