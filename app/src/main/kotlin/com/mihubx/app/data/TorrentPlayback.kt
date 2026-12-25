@@ -40,7 +40,7 @@ internal object TorrentPlayback {
     private const val MAX_READ_AHEAD_PIECES = 96
     const val STARTUP_PREFETCH_BYTES = 2L * 1024 * 1024
     private val lock = Any()
-    private val torrentAcquisitionLocks = ConcurrentHashMap<String, Any>()
+    private val torrentAcquisitionLocks = mutableMapOf<String, Any>()
     private val requests = Executors.newCachedThreadPool { task ->
         Thread(task, "mihubx-torrent-http").apply { isDaemon = true }
     }
@@ -174,7 +174,9 @@ internal object TorrentPlayback {
         val magnet = buildMagnet(rawHash, sources)
         val wantedHash = AddTorrentParams.parseMagnetUri(magnet).infoHashes.best
         val hash = wantedHash.toHex().lowercase(Locale.US)
-        val perTorrentLock = torrentAcquisitionLocks.computeIfAbsent(hash) { Any() }
+        val perTorrentLock = synchronized(torrentAcquisitionLocks) {
+            torrentAcquisitionLocks.getOrPut(hash) { Any() }
+        }
 
         return synchronized(perTorrentLock) {
             check(backgroundGeneration == null || !isPrefetchCancelled(backgroundGeneration)) {
