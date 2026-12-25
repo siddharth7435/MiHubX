@@ -46,6 +46,7 @@ jobs:
             python3 - <<'PYDIAG' > /tmp/build-diagnostic-summary.log
           import glob
           import os
+          import re
           import xml.etree.ElementTree as ET
           findings = []
           report_files = sorted(set(glob.glob('app/build/reports/**/*lint*', recursive=True) + glob.glob('app/build/intermediates/**/*lint*', recursive=True)))
@@ -61,6 +62,12 @@ jobs:
                       location = next((node for node in issue.iter() if node.tag.endswith('location')), None)
                       where = '' if location is None else f" {location.attrib.get('file', '')}:{location.attrib.get('line', '')}"
                       findings.append(f"{issue.attrib.get('severity', '?')}{where}: {issue.attrib.get('message', '')} [{issue.attrib.get('id', '')}]")
+          if os.path.isfile('gradle-output.log'):
+              with open('gradle-output.log', errors='replace') as log:
+                  for line in log:
+                      line = line.strip()
+                      if re.search(r'(^e: |\.kt:\d+:\d+: error:|^FAILURE: Build failed)', line):
+                          findings.append(line)
           if not findings:
               findings.extend(f"Lint report file: {path}" for path in report_files)
               findings.extend(line.strip() for line in open('gradle-output.log', errors='replace') if 'lint' in line.lower() or 'error' in line.lower())
