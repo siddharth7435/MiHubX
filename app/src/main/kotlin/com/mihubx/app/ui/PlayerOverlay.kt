@@ -224,7 +224,15 @@ fun PlayerOverlay(
     val preferredAudioLanguages = remember(preferredAudio, audioStream?.sourceKey) {
         audioLanguagePreferenceOrder(combinedAudioPreference)
     }
-    val preferredText = remember { prefs.getString("subtitle_language", null) }
+    val videoAndAudioSubtitles = remember(subtitles, audioStream?.sourceKey) {
+        (subtitles + audioStream?.stream?.subtitles.orEmpty()).distinctBy(AddonSubtitle::url)
+    }
+    val preferredText = remember(audioStream?.sourceKey, videoAndAudioSubtitles) {
+        prefs.getString("subtitle_language", null) ?: if (
+            normalizeAudioLanguageTag(combinedAudioPreference) == "hi" &&
+            videoAndAudioSubtitles.any { normalizeAudioLanguageTag(it.lang) == "en" }
+        ) "en" else null
+    }
     val subtitlesDisabled = remember { prefs.getBoolean("subtitle_disabled", false) }
     val savedSpeed = remember(playbackKey) { prefs.getFloat("speed_$playbackKey", 1f) }
     val isTorrentStream = currentStream?.torrentPlayable == true || audioStream?.torrentPlayable == true
@@ -266,8 +274,8 @@ fun PlayerOverlay(
                 setPlaybackSpeed(savedSpeed)
             }
     }
-    val subtitleConfigs = remember(subtitles) {
-        subtitles.distinctBy { it.url }.mapNotNull { sub ->
+    val subtitleConfigs = remember(videoAndAudioSubtitles) {
+        videoAndAudioSubtitles.mapNotNull { sub ->
             val parsed = sub.url.toHttpUrlOrNull()?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() }
                 ?: return@mapNotNull null
             val mime = when (parsed.encodedPath.substringAfterLast('.', "").lowercase()) {
@@ -285,6 +293,7 @@ fun PlayerOverlay(
     var tracks by remember(player) { mutableStateOf(player.currentTracks) }
     var playbackState by remember(player) { mutableStateOf(player.playbackState) }
     var bufferingVisible by remember(player) { mutableStateOf(false) }
+    var combinedBufferingLong by remember(player) { mutableStateOf(false) }
     var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
     var position by remember(player) { mutableStateOf(0L) }
     var duration by remember(player) { mutableStateOf(0L) }
@@ -466,7 +475,9 @@ fun PlayerOverlay(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(player, url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey, subtitleConfigs) {
+    LaunchedEffect(player, url, audioUrl, currentStream?.sourceKey, audioStream?.sourceKey) {
+        // Do not rebuild/re-prepare a live merged A/V source when late subtitle lookup results
+        // arrive. The selected streams' own subtitles are attached on the first load above.
         val videoItem = MediaItem.Builder().setUri(url).setSubtitleConfigurations(subtitleConfigs)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build()
         if (audioUrl != null) {
@@ -507,6 +518,14 @@ fun PlayerOverlay(
             bufferingVisible = playbackState == Player.STATE_BUFFERING
         } else {
             bufferingVisible = false
+        }
+    }
+    LaunchedEffect(playbackState, audioUrl) {
+        if (audioUrl != null && playbackState == Player.STATE_BUFFERING) {
+            delay(15_000)
+            combinedBufferingLong = audioUrl != null && playbackState == Player.STATE_BUFFERING
+        } else {
+            combinedBufferingLong = false
         }
     }
     LaunchedEffect(controls) {
@@ -601,6 +620,18 @@ fun PlayerOverlay(
                     strokeWidth = 3.dp,
                 )
                 Text("BUFFERING", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp)
+                if (combinedBufferingLong && audioUrl != null && currentStream != null) {
+                    Text(
+                        "The combined sources are still waiting; buffering alone has not switched playback.",
+                        color = Color.White.copy(alpha = .82f),
+                        fontSize = 10.sp,
+                        maxLines = 2,
+                    )
+                    ActionChip(
+                        "TRY VIDEO SOURCE ALONE",
+                        onClick = { onSelectStream(currentStream, player.currentPosition.coerceAtLeast(0L)) },
+                    )
+                }
             }
         }
         if (controls && !isPlaying && playbackState == Player.STATE_READY && panel == null) {

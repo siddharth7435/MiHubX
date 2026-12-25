@@ -2115,7 +2115,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val displayTitle = listOfNotNull(detail?.item?.title, episode).joinToString(" — ").ifBlank { choice.label }
         _state.update {
-            it.copy(playerUrl = url, playerStream = choice, playerAudioStream = audioChoice, playerAudioUrl = audioUrl, playerTitle = displayTitle, playerProgressId = progressId, playerResumePositionMs = resumePositionMs, playerSubtitles = choice.stream.subtitles, playbackStatus = null, playbackStarting = false, playbackProgress = null, toast = null)
+            it.copy(
+                playerUrl = url,
+                playerStream = choice,
+                playerAudioStream = audioChoice,
+                playerAudioUrl = audioUrl,
+                playerTitle = displayTitle,
+                playerProgressId = progressId,
+                playerResumePositionMs = resumePositionMs,
+                playerSubtitles = (choice.stream.subtitles + audioChoice?.stream?.subtitles.orEmpty())
+                    .distinctBy(AddonSubtitle::url),
+                playbackStatus = null,
+                playbackStarting = false,
+                playbackProgress = null,
+                toast = null,
+            )
         }
         applyPendingPlayBestUpgrade()
         viewModelScope.launch {
@@ -2128,7 +2142,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }.awaitAll().flatten()
             }
             if (_state.value.playerUrl == url && _state.value.playerProgressId == progressId) {
-                _state.update { it.copy(playerSubtitles = (choice.stream.subtitles + externalSubs).distinctBy(AddonSubtitle::url)) }
+                _state.update {
+                    it.copy(playerSubtitles = (choice.stream.subtitles + audioChoice?.stream?.subtitles.orEmpty() + externalSubs)
+                        .distinctBy(AddonSubtitle::url))
+                }
             }
         }
     }
