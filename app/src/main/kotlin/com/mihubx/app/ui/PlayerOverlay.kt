@@ -224,13 +224,11 @@ fun PlayerOverlay(
     val preferredAudioLanguages = remember(preferredAudio, audioStream?.sourceKey) {
         audioLanguagePreferenceOrder(combinedAudioPreference)
     }
-    val videoAndAudioSubtitles = remember(subtitles, audioStream?.sourceKey) {
-        (subtitles + audioStream?.stream?.subtitles.orEmpty()).distinctBy(AddonSubtitle::url)
-    }
-    val preferredText = remember(audioStream?.sourceKey, videoAndAudioSubtitles) {
+    val sourceVideoSubtitles = remember(currentStream?.sourceKey) { currentStream?.stream?.subtitles.orEmpty() }
+    val preferredText = remember(audioStream?.sourceKey, sourceVideoSubtitles) {
         prefs.getString("subtitle_language", null) ?: if (
             normalizeAudioLanguageTag(combinedAudioPreference) == "hi" &&
-            videoAndAudioSubtitles.any { normalizeAudioLanguageTag(it.lang) == "en" }
+            sourceVideoSubtitles.any { normalizeAudioLanguageTag(it.lang) == "en" }
         ) "en" else null
     }
     val subtitlesDisabled = remember { prefs.getBoolean("subtitle_disabled", false) }
@@ -274,8 +272,8 @@ fun PlayerOverlay(
                 setPlaybackSpeed(savedSpeed)
             }
     }
-    val subtitleConfigs = remember(videoAndAudioSubtitles) {
-        videoAndAudioSubtitles.mapNotNull { sub ->
+    val subtitleConfigs = remember(currentStream?.sourceKey) {
+        sourceVideoSubtitles.mapNotNull { sub ->
             val parsed = sub.url.toHttpUrlOrNull()?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() }
                 ?: return@mapNotNull null
             val mime = when (parsed.encodedPath.substringAfterLast('.', "").lowercase()) {
@@ -483,10 +481,10 @@ fun PlayerOverlay(
         if (audioUrl != null) {
             val videoSource = createMediaSourceFactory(context, currentStream).createMediaSource(videoItem)
             val audioSource = createMediaSourceFactory(context, audioStream).createMediaSource(MediaItem.fromUri(audioUrl))
-            // A single ExoPlayer clock drives both tracks; adjusted period offsets align their
-            // timelines. Incompatible periods fail this plan so Play Best can fall back rather
-            // than run two unsynchronized players or silently drift audio against video.
-            player.setMediaSource(MergingMediaSource(true, videoSource, audioSource))
+            // A single ExoPlayer clock drives both tracks. Align timestamp offsets and clip the
+            // common window to the shorter source; never run independent unsynchronized clocks.
+            // Period-count mismatches still fail and are reported through the normal player error.
+            player.setMediaSource(MergingMediaSource(true, true, videoSource, audioSource))
         } else {
             player.setMediaItem(videoItem)
         }
@@ -622,7 +620,7 @@ fun PlayerOverlay(
                 Text("BUFFERING", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp)
                 if (combinedBufferingLong && audioUrl != null && currentStream != null) {
                     Text(
-                        "The combined sources are still waiting; buffering alone has not switched playback.",
+                        "${currentStream.providerName} video + ${audioStream?.providerName ?: "separate"} audio are not ready together. Buffering alone has not switched playback.",
                         color = Color.White.copy(alpha = .82f),
                         fontSize = 10.sp,
                         maxLines = 2,

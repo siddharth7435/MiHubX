@@ -93,6 +93,19 @@ fun PlayerStreamSelector(
     }.maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
     val currentPairMatches = current != null && currentAudioStream != null &&
         qualityOf(current) == selectedQuality && selectedLanguage in languagesOf(currentAudioStream)
+    fun subtitlePairEvidence(video: StreamChoice, audio: StreamChoice): Int {
+        val videoSubs = video.stream.subtitles
+        val audioSubs = audio.stream.subtitles
+        val exactSharedSubtitle = videoSubs.any { videoSub -> audioSubs.any { audioSub ->
+            videoSub.url.equals(audioSub.url, ignoreCase = true) ||
+                videoSub.id.isNotBlank() && videoSub.id == audioSub.id
+        } }
+        val wantsEnglishSubs = selectedLanguage.equals("Hindi", ignoreCase = true) || selectedLanguage.equals("hi", ignoreCase = true)
+        val englishSubOnVideo = wantsEnglishSubs && videoSubs.any {
+            it.lang.lowercase().substringBefore('-').substringBefore('_') in setOf("en", "eng", "english")
+        }
+        return (if (exactSharedSubtitle) 4 else 0) + (if (englishSubOnVideo) 2 else 0)
+    }
     fun playSelected(quality: String = selectedQuality, language: String = selectedLanguage) {
         val single = candidates.filter { qualityOf(it) == quality && language in languagesOf(it) }
             .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank })
@@ -103,14 +116,16 @@ fun PlayerStreamSelector(
         val video = candidates.filter { qualityOf(it) == quality && (sourceTrackScans[it.sourceKey]?.hasVideoTrack ?: (it.advisoryRank.resolution > 0)) }
             .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.resolution }.thenBy { it.advisoryRank.audio })
         val audio = candidates.filter { language in languagesOf(it) }
-            .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.audio }.thenBy { it.advisoryRank.provider })
+            .maxWithOrNull(compareBy<StreamChoice> { if (video == null) 0 else subtitlePairEvidence(video, it) }
+                .thenBy { it.advisoryRank.audio }.thenBy { it.advisoryRank.provider })
         if (video != null && audio != null && video.sourceKey != audio.sourceKey) onCombine(video, audio)
     }
     fun combineSelected() {
         val video = candidates.filter { qualityOf(it) == selectedQuality && (sourceTrackScans[it.sourceKey]?.hasVideoTrack ?: (it.advisoryRank.resolution > 0)) }
             .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.resolution }.thenBy { it.advisoryRank.audio })
         val audio = candidates.filter { selectedLanguage in languagesOf(it) && it.sourceKey != video?.sourceKey }
-            .maxWithOrNull(compareBy<StreamChoice> { it.advisoryRank.audio }.thenBy { it.advisoryRank.provider })
+            .maxWithOrNull(compareBy<StreamChoice> { if (video == null) 0 else subtitlePairEvidence(video, it) }
+                .thenBy { it.advisoryRank.audio }.thenBy { it.advisoryRank.provider })
         if (video != null && audio != null) onCombine(video, audio)
     }
 
@@ -150,7 +165,7 @@ fun PlayerStreamSelector(
                 SelectorPill("PLAY BEST", selected = false, onClick = onPlayBest)
             }
         }
-        Text("Combining works best with seekable inputs; finite direct files can be cached. Non-range playlists may still combine from the beginning without seeking if timelines match. At most one torrent can be paired with a direct source; different edits can still desync or rebuffer.", color = SelectorMuted.copy(alpha = .78f), fontSize = 9.sp, lineHeight = 13.sp)
+        Text("Combining works best with seekable inputs and matching edits. Shared subtitle IDs/URLs and the requested subtitle language help rank pairs (Hindi audio prefers listed English subtitles), but subtitle metadata cannot prove identical timestamps. Audio-source subtitle URLs are not loaded onto the video timeline because they may need different headers or timing.", color = SelectorMuted.copy(alpha = .78f), fontSize = 9.sp, lineHeight = 13.sp)
     }
 }
 

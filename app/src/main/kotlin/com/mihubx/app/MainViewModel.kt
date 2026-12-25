@@ -1368,9 +1368,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .filter { it.measured?.let { scan -> scan.tracksInspected && !scan.hasVideoTrack && scan.audioTracks.isNotEmpty() } == true }
                     .take(MAX_PLAY_BEST_PAIR_CANDIDATES)
                     .toList()
-                val preferredAudioLanguage = getApplication<Application>()
+                val playbackPrefs = getApplication<Application>()
                     .getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE)
-                    .getString("audio_language", null)
+                val preferredAudioLanguage = playbackPrefs.getString("audio_language", null)
+                val preferredSubtitleLanguage = playbackPrefs.getString("subtitle_language", null)
+                fun languageCode(value: String?): String = when (
+                    value?.trim()?.lowercase()?.replace('_', '-')?.substringBefore('-')
+                ) {
+                    "hin", "hindi", "hi" -> "hi"
+                    "eng", "english", "en" -> "en"
+                    else -> value?.trim()?.lowercase()?.take(2).orEmpty()
+                }
+                val desiredSubtitleLanguage = preferredSubtitleLanguage?.let(::languageCode)
+                    ?.takeIf(String::isNotBlank)
+                    ?: "en".takeIf { languageCode(preferredAudioLanguage) == "hi" }
+                fun subtitlePairEvidence(video: StreamChoice, audio: StreamChoice): Int {
+                    val videoSubs = video.stream.subtitles
+                    val audioSubs = audio.stream.subtitles
+                    val sameSubtitle = videoSubs.any { videoSub -> audioSubs.any { audioSub ->
+                        videoSub.url.equals(audioSub.url, ignoreCase = true) ||
+                            videoSub.id.isNotBlank() && videoSub.id == audioSub.id
+                    } }
+                    val videoHasPreferredSub = desiredSubtitleLanguage != null &&
+                        videoSubs.any { languageCode(it.lang) == desiredSubtitleLanguage }
+                    val audioHasPreferredSub = desiredSubtitleLanguage != null &&
+                        audioSubs.any { languageCode(it.lang) == desiredSubtitleLanguage }
+                    return (if (sameSubtitle) 4 else 0) +
+                        (if (videoHasPreferredSub) 2 else 0) +
+                        (if (audioHasPreferredSub) 1 else 0)
+                }
                 fun videoNeedsSeparateAudio(video: RankedPlayBestChoice): Boolean {
                     val scan = video.measured ?: return false
                     if (!scan.tracksInspected) return false
@@ -1410,6 +1436,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         .thenBy { listOf(it.video.choice, it.audio.choice).count { source -> source.sourceKey in previouslyFailedKeys } }
                         .thenBy { minOf(providerPriority(it.video.choice.providerName), providerPriority(it.audio.choice.providerName)) }
                         .thenByDescending { resolutionPixelCount(it.video) }
+                        .thenByDescending { subtitlePairEvidence(it.video.choice, it.audio.choice) }
                         .thenByDescending { it.audio.measured?.measuredAudioRank(preferredAudioLanguage) ?: 0 }
                         .thenByDescending { it.video.rank.provider },
                 ).map { PlayBestPlan(it.video.choice, it.audio.choice) }
@@ -1440,6 +1467,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             .thenBy { plan -> planSeekabilityValues(plan).count { it == null } }
                             .thenByDescending { plan ->
                             rankedBySource[plan.video.sourceIdentity()]?.let(::resolutionPriority) ?: plan.video.advisoryRank.resolution
+                        }.thenByDescending { plan ->
+                            plan.audio?.let { audio ->
+                                (rankedBySource[audio.sourceIdentity()]?.measured?.measuredAudioRank(preferredAudioLanguage) ?: 0) +
+                                    subtitlePairEvidence(plan.video, audio)
+                            } ?: (rankedBySource[plan.video.sourceIdentity()]?.measured?.measuredAudioRank(preferredAudioLanguage) ?: 0)
                         }.thenBy { plan ->
                             listOfNotNull(plan.video, plan.audio).count { it.sourceKey in previouslyFailedKeys }
                         },
@@ -2123,8 +2155,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 playerTitle = displayTitle,
                 playerProgressId = progressId,
                 playerResumePositionMs = resumePositionMs,
-                playerSubtitles = (choice.stream.subtitles + audioChoice?.stream?.subtitles.orEmpty())
-                    .distinctBy(AddonSubtitle::url),
+                // Only captions advertised by the video source are loaded on its timeline.
+                // Audio-source subtitle URLs can need different headers and have different timing.
+                playerSubtitles = choice.stream.subtitles.distinctBy(AddonSubtitle::url),
                 playbackStatus = null,
                 playbackStarting = false,
                 playbackProgress = null,
@@ -2143,8 +2176,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (_state.value.playerUrl == url && _state.value.playerProgressId == progressId) {
                 _state.update {
-                    it.copy(playerSubtitles = (choice.stream.subtitles + audioChoice?.stream?.subtitles.orEmpty() + externalSubs)
-                        .distinctBy(AddonSubtitle::url))
+                    it.copy(playerSubtitles = (choice.stream.subtitles + externalSubs).distinctBy(AddonSubtitle::url))
                 }
             }
         }
