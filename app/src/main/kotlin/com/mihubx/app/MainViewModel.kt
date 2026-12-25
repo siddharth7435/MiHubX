@@ -38,12 +38,14 @@ import com.mihubx.protocol.StremioRoutes
 import com.mihubx.protocol.StreamAdvisoryRank
 import com.mihubx.protocol.VideoResolution
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -183,6 +185,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var playbackRequestId = 0L
     private var seekableDownloadJob: Job? = null
     private var playBestScanJob: Job? = null
+    private var torrentUpgradeJob: Job? = null
+    private var activeTorrentUpgrade: RankedPlayBestChoice? = null
+    private var torrentUpgradeStartedForSession = false
+    private var playBestTorrentCandidates: List<RankedPlayBestChoice> = emptyList()
     private var playBestScanGeneration = 0L
     private var playBestPlans: List<PlayBestPlan> = emptyList()
     private var playBestPlanIndex = 0
@@ -1079,6 +1085,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun clearPlayBestSession() {
         playBestScanGeneration++
+        torrentUpgradeJob?.cancel()
+        torrentUpgradeJob = null
+        activeTorrentUpgrade = null
+        torrentUpgradeStartedForSession = false
+        playBestTorrentCandidates = emptyList()
+        TorrentPlayback.cancelPrefetch()
         playBestScanJob?.cancel()
         playBestScanJob = null
         playBestPlans = emptyList()
@@ -1102,6 +1114,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startPlayBest(resetFailedHistory: Boolean) {
         clearPlayBestSession()
+        TorrentPrefetchService.stopForPlayback(getApplication())
         val qualityScanToStop = sourceQualityScanJob
         qualityScanToStop?.cancel()
         sourceQualityScanJob = null
@@ -1120,7 +1133,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 playbackStarting = true,
-                playbackStatus = "Starting the best advertised source now; checking seekability and playback quality while scanning up to 3 sources…",
+                playbackStatus = "Starting the best advertised direct source; checking other direct tracks while buffering all torrent candidates…",
                 playbackProgress = null,
                 toast = null,
             )
@@ -1147,11 +1160,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             fun sortCandidates(values: List<RankedPlayBestChoice>) = values.sortedWith(
                 compareBy<RankedPlayBestChoice> {
-                    if (it.choice.isNativeEmbed) 2 else seekabilityOrder(
-                        sourceSeekability[it.choice.sourceIdentity()] ?: it.measured?.seekable,
-                    )
+                    when {
+                        it.direct -> 0
+                        it.choice.torrentPlayable -> 1
+                        else -> 2
+                    }
                 }
                     .thenByDescending(::resolutionPriority)
+                    .thenBy {
+                        if (it.choice.isNativeEmbed) 2 else seekabilityOrder(
+                            sourceSeekability[it.choice.sourceIdentity()] ?: it.measured?.seekable,
+                        )
+                    }
                     .thenBy { it.choice.sourceKey in previouslyFailedKeys }
                     .thenBy { when {
                         it.measured?.videoDecoded == true -> 0
@@ -1166,27 +1186,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .thenByDescending { it.direct },
             )
 
-            fun makeFallbackPlans(values: List<RankedPlayBestChoice>): List<PlayBestPlan> {
-                val allowedTorrentIds = values.asSequence()
-                    .filter { !it.direct && it.choice.torrentPlayable }
-                    .take(2)
-                    .map { it.choice.sourceIdentity() }
-                    .toSet()
-                return values.asSequence()
-                    .filter { candidate ->
-                        candidate.choice.sourceKey !in previouslyFailedKeys &&
-                            (candidate.direct || candidate.choice.isNativeEmbed || candidate.choice.sourceIdentity() in allowedTorrentIds) &&
-                            (candidate.measured?.hasVideoTrack ?: true)
-                    }
-                    .map { PlayBestPlan(it.choice) }
-                    .toList()
-            }
+            fun makeFallbackPlans(values: List<RankedPlayBestChoice>): List<PlayBestPlan> = values.asSequence()
+                .filter { candidate ->
+                    candidate.choice.sourceKey !in previouslyFailedKeys &&
+                        candidate.choice.isPlayable && (candidate.measured?.hasVideoTrack ?: true)
+                }
+                .map { PlayBestPlan(it.choice) }
+                .toList()
 
             var candidates = sortCandidates(rawCandidates.map { candidate ->
                 candidate.copy(measured = measuredSourceTracks[candidate.choice.sourceIdentity()])
             })
             playBestCandidates.clear()
             candidates.forEach { playBestCandidates[it.choice.sourceIdentity()] = it }
+            playBestTorrentCandidates = candidates.filter { it.choice.torrentPlayable && !it.direct }
             var fallbackPlans = makeFallbackPlans(candidates)
             val playbackStarted = AtomicBoolean(false)
             fun startProgressiveChoice(candidate: RankedPlayBestChoice) {
@@ -1355,6 +1368,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             })
             playBestCandidates.clear()
             candidates.forEach { playBestCandidates[it.choice.sourceIdentity()] = it }
+            playBestTorrentCandidates = candidates.filter { it.choice.torrentPlayable && !it.direct }
             playBestScannedCount = candidates.size
             val eligibleIds = priorityDirectChoices.mapTo(mutableSetOf()) { it.choice.sourceIdentity() }
             val eligibleCandidates = candidates.filter { it.choice.sourceIdentity() in eligibleIds }
@@ -1469,16 +1483,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         .thenByDescending { it.audio.measured?.measuredAudioRank(preferredAudioLanguage) ?: 0 }
                         .thenByDescending { it.video.rank.provider },
                 ).map { PlayBestPlan(it.video.choice, it.audio.choice) }
-                // Keep torrent startup bounded while retaining direct sources as fallbacks.
-                val allowedTorrentIds = candidates.asSequence()
-                    .filter { !it.direct && it.choice.torrentPlayable }
-                    .take(2)
-                    .map { it.choice.sourceIdentity() }
-                    .toSet()
+                // Keep every unique torrent result eligible; any resource throttling happens in the background worker pool.
                 val singles = candidates.asSequence()
                     .filter { candidate ->
-                        val permittedSource = candidate.direct || candidate.choice.isNativeEmbed || candidate.choice.sourceIdentity() in allowedTorrentIds
-                        permittedSource && (candidate.measured?.hasVideoTrack ?: true)
+                        (candidate.direct || candidate.choice.isNativeEmbed || candidate.choice.torrentPlayable) &&
+                            (candidate.measured?.hasVideoTrack ?: true)
                     }
                     .map { PlayBestPlan(it.choice) }
                     .toList()
@@ -1506,8 +1515,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         },
                     )
                 val embedFallbacks = rankedPlans.filter { it.video.isNativeEmbed }.take(MAX_PLAY_BEST_EMBED_FALLBACKS)
-                (rankedPlans.filterNot { it.video.isNativeEmbed }.take(MAX_PLAY_BEST_PAIR_CANDIDATES - MAX_PLAY_BEST_EMBED_FALLBACKS) + embedFallbacks)
+                val boundedNonTorrentPlans = (rankedPlans.filterNot { it.video.isNativeEmbed || (it.video.torrentPlayable && it.video.playableUrl == null) }
+                    .take(MAX_PLAY_BEST_PAIR_CANDIDATES - MAX_PLAY_BEST_EMBED_FALLBACKS) + embedFallbacks)
                     .take(MAX_PLAY_BEST_PAIR_CANDIDATES)
+                val everyTorrentPlan = singles.filter { it.video.torrentPlayable && it.video.playableUrl == null }
+                (boundedNonTorrentPlans + everyTorrentPlan).distinctBy { playBestPlanIdentity(it.video, it.audio) }
             }
             withContext(Dispatchers.Main.immediate) {
                 if (requestId != playbackRequestId && !playbackStarted.get()) return@withContext
@@ -1853,9 +1865,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             qualityScanToStop?.join()
             val result = runCatching {
                 val fileIndex = runCatching { choice.stream.behaviorHints?.get("fileIdx")?.asInt?.takeIf { it >= 0 } }.getOrNull()
-                TorrentPlayback.prepare(checkNotNull(choice.torrentInfoHash), choice.torrentTrackers, fileIndex) { progress ->
-                    reportTorrentProgress(requestId, progress)
-                }
+                TorrentPlayback.prepare(
+                    checkNotNull(choice.torrentInfoHash),
+                    choice.torrentTrackers,
+                    fileIndex,
+                    onPeerProgress = { progress -> reportTorrentProgress(requestId, progress) },
+                    preserveBackgroundPrefetch = bestAttempt,
+                )
             }
             if (result.isFailure) runCatching { TorrentPlayback.stop() }
             withContext(Dispatchers.Main) {
@@ -2161,6 +2177,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         !providerKey.isNullOrBlank() && !fingerprint.isNullOrBlank() &&
             this.providerKey == providerKey && resumeFingerprint() == fingerprint
 
+    private fun startTorrentUpgradeBuffering() {
+        if (!playBestSessionActive || torrentUpgradeStartedForSession || torrentUpgradeJob?.isActive == true) return
+        val candidates = playBestTorrentCandidates
+            .distinctBy { it.choice.torrentInfoHash?.lowercase() }
+            .sortedWith(compareByDescending<RankedPlayBestChoice>(::resolutionPriority)
+                .thenByDescending { it.rank }
+                .thenBy { providerPriority(it.choice.providerName) })
+        if (candidates.isEmpty()) return
+        val requests = candidates.mapNotNull { candidate ->
+            val choice = candidate.choice
+            val hash = choice.torrentInfoHash ?: return@mapNotNull null
+            val fileIndex = runCatching { choice.stream.behaviorHints?.get("fileIdx")?.asInt?.takeIf { it >= 0 } }.getOrNull()
+            ActiveTorrentPrefetchRequest(hash, choice.torrentTrackers, fileIndex)
+        }
+        if (requests.isEmpty()) return
+        val candidatesByHash = candidates.mapNotNull { candidate ->
+            candidate.choice.torrentInfoHash?.lowercase()?.let { it to candidate }
+        }.toMap()
+        val targetProgressId = "${candidates.first().choice.type}:${candidates.first().choice.mediaId}"
+        val targetItemKey = _state.value.details?.item?.key ?: return
+        val sessionId = "$targetProgressId:${System.nanoTime()}"
+        torrentUpgradeStartedForSession = true
+        val generation = TorrentPlayback.beginPrefetchQueue()
+        if (TorrentPlayback.isPrefetchCancelled(generation)) {
+            torrentUpgradeStartedForSession = false
+            return
+        }
+        TorrentPlayback.retainPrefetchedHashes(requests.map { it.infoHash.lowercase() }.toSet())
+        torrentUpgradeJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            TorrentPrefetchService.activeTorrentReady
+                .takeWhile { !it.finished }
+                .collect { event ->
+                    if (event.sessionId != sessionId) return@collect
+                    val candidate = candidatesByHash[event.infoHash.lowercase()] ?: return@collect
+                    handoffToBufferedTorrent(candidate, targetProgressId, targetItemKey)
+                }
+        }
+        if (!TorrentPrefetchService.startActiveUpgrade(getApplication(), sessionId, requests)) {
+            TorrentPlayback.cancelPrefetch(generation)
+            torrentUpgradeJob?.cancel()
+            torrentUpgradeJob = null
+            torrentUpgradeStartedForSession = false
+        }
+    }
+
+    private suspend fun handoffToBufferedTorrent(
+        candidate: RankedPlayBestChoice,
+        targetProgressId: String,
+        targetItemKey: String,
+    ) {
+        val scanGeneration = playBestScanGeneration
+        while (playBestSessionActive && scanGeneration == playBestScanGeneration &&
+            _state.value.details?.item?.key == targetItemKey && _state.value.playerUrl == null
+        ) delay(120)
+        if (!playBestSessionActive || scanGeneration != playBestScanGeneration) return
+        while (playBestSessionActive && scanGeneration == playBestScanGeneration && _state.value.playbackStarting) delay(120)
+        val current = _state.value
+        if (!playBestSessionActive || scanGeneration != playBestScanGeneration ||
+            current.details?.item?.key != targetItemKey || current.playerProgressId != targetProgressId
+        ) return
+        val currentChoice = current.playerStream ?: return
+        val currentTorrent = activeTorrentUpgrade ?: playBestCandidates[currentChoice.sourceIdentity()]
+        val shouldUpgrade = when {
+            currentChoice.playableUrl != null && !currentChoice.isNativeEmbed -> true
+            currentTorrent == null -> false
+            resolutionPriority(candidate) != resolutionPriority(currentTorrent) -> resolutionPriority(candidate) > resolutionPriority(currentTorrent)
+            else -> candidate.rank > currentTorrent.rank
+        }
+        if (!shouldUpgrade || currentChoice.sourceIdentity() == candidate.choice.sourceIdentity()) return
+
+        val position = current.playerResumePositionMs ?: playBestResumePositionMs ?: 0L
+        activeTorrentUpgrade = candidate
+        activePlayBestChoice = candidate
+        playBestResumePositionMs = position
+        playBestVisitedPlans += playBestPlanIdentity(candidate.choice, null)
+        playBestVisitedSources += candidate.choice.sourceIdentity()
+        preservePlayBestSession = true
+        try {
+            play(candidate.choice, position)
+        } finally {
+            preservePlayBestSession = false
+        }
+        val requestId = playbackRequestId
+        while (requestId == playbackRequestId && _state.value.playbackStarting && scanGeneration == playBestScanGeneration) delay(120)
+        if (_state.value.playerStream?.sourceIdentity() != candidate.choice.sourceIdentity() && activeTorrentUpgrade == candidate) {
+            activeTorrentUpgrade = null
+        }
+    }
+
     private fun activatePlayer(
         choice: StreamChoice,
         url: String,
@@ -2192,6 +2297,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 playbackProgress = null,
                 toast = null,
             )
+        }
+        if (playBestSessionActive) {
+            if (choice.playableUrl != null && !choice.isNativeEmbed) {
+                startTorrentUpgradeBuffering()
+            } else if (choice.torrentPlayable) {
+                activeTorrentUpgrade = playBestCandidates[choice.sourceIdentity()]
+            }
         }
         applyPendingPlayBestUpgrade()
         viewModelScope.launch {

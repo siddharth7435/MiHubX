@@ -914,7 +914,7 @@ private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
             )
         }
         Spacer(Modifier.height(12.dp))
-        SectionPanel("BACKGROUND STARTUP BUFFER", "When enabled, MiHubX checks the five most recently updated Continue Watching items using the configured Torrentio/TorrentsDB sources, then fetches about 2 MiB of startup pieces per available result. It may use Wi-Fi or mobile data, pauses each torrent afterward, and shows a foreground notification while active. Peer connections expose your IP; availability is not guaranteed. Android notification permission is required.") {
+        SectionPanel("BACKGROUND STARTUP BUFFER", "When enabled, MiHubX checks the five most recently updated Continue Watching items and fetches about 2 MiB of startup pieces per available result. When Play Best starts, it launches the best advertised direct source first, then buffers every unique torrent result for that item with up to 3 active transfers. It switches to the best-ranked ready torrent at the current playback position and keeps processing the remaining candidates. It may use Wi-Fi or mobile data, shows a foreground notification while active, and never downloads complete files. Peer connections expose your IP; availability is not guaranteed. Android notification permission is required.") {
             ActionChip(
                 if (state.backgroundTorrentPrefetch) "BACKGROUND BUFFER: ON" else "BACKGROUND BUFFER: OFF",
                 selected = state.backgroundTorrentPrefetch,

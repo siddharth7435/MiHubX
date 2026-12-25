@@ -22,7 +22,7 @@ The player controls use icon-led, D-pad-focusable buttons with text labels for a
 
 Playback position is saved by media/episode ID rather than source URL, so choosing another source for the same item can resume at the saved position after the current player is closed. The resume timestamp is local on the device.
 
-When enabled, the foreground prefetch service checks the five most recently updated Continue Watching entries, asks only the approved Torrentio/TorrentsDB providers for torrent results, and retains up to a 2 MiB sequential startup buffer per selected torrent (rounded to piece boundaries). It may use Wi-Fi or mobile data, keeps a bounded wake lock only while active, and pauses each torrent after the startup window. It does not download complete files. Buffer retention and peer availability are not guaranteed. Starting playback cancels an in-progress background buffer so foreground playback preparation can take priority.
+When enabled, the foreground prefetch service checks the five most recently updated Continue Watching entries and buffers up to about 2 MiB of sequential startup data per selected torrent (rounded to piece boundaries). During Play Best, MiHubX starts the highest-advertised direct source first, then submits every unique torrent result for that item from the approved Torrentio/TorrentsDB manifests, with at most three active transfers at once. It hands off to the best-ranked buffered torrent at the current playback position and continues processing the other results. It may use Wi-Fi or mobile data, holds a bounded wake lock only while active, and never downloads complete media files. Buffer retention and peer availability are not guaranteed.
 
 ## Verification status
 
