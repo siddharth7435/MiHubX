@@ -2,8 +2,12 @@
 
 package com.mihubx.app.ui
 
+import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
@@ -906,11 +910,25 @@ private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
             }
         }
         Spacer(Modifier.height(16.dp))
-        SectionPanel("TORRENT SOURCES", "Torrent results are hidden from normal source lists unless enabled here. Enabling them may expose your IP to peers; availability depends on the swarm.") {
+        SectionPanel("TORRENT SOURCES", "Torrent results from the configured Hindi, seeders-sorted Torrentio and TorrentsDB manifests appear in source lists when enabled. Peer connections may expose your IP; availability depends on the swarm.") {
             ActionChip(
                 if (state.showTorrentSources) "TORRENT SOURCES: ON" else "TORRENT SOURCES: OFF",
                 selected = state.showTorrentSources,
                 onClick = { vm.setTorrentSourcesVisible(!state.showTorrentSources) },
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        SectionPanel("BACKGROUND STARTUP BUFFER", "When enabled, MiHubX checks the five most recently updated Continue Watching items using the configured Torrentio/TorrentsDB sources, then fetches about 2 MiB of startup pieces per available result. It may use Wi-Fi or mobile data, pauses each torrent afterward, and shows a foreground notification while active. Peer connections expose your IP; availability is not guaranteed. Android notification permission is required.") {
+            ActionChip(
+                if (state.backgroundTorrentPrefetch) "BACKGROUND BUFFER: ON" else "BACKGROUND BUFFER: OFF",
+                selected = state.backgroundTorrentPrefetch,
+                onClick = {
+                    val enable = !state.backgroundTorrentPrefetch
+                    vm.setBackgroundTorrentPrefetch(enable)
+                    if (enable && Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7301)
+                    }
+                },
             )
         }
         Spacer(Modifier.height(12.dp))

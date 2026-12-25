@@ -37,6 +37,8 @@ internal object TorrentPlayback {
     private const val PIECE_TIMEOUT_MS = 25_000L
     private const val READ_AHEAD_BYTES = 64L * 1024 * 1024
     private const val MAX_READ_AHEAD_PIECES = 96
+    const val STARTUP_PREFETCH_BYTES = 2L * 1024 * 1024
+    private const val MAX_RETAINED_TORRENTS = 5
     private val lock = Any()
     private val requests = Executors.newCachedThreadPool { task ->
         Thread(task, "mihubx-torrent-http").apply { isDaemon = true }
@@ -45,8 +47,9 @@ internal object TorrentPlayback {
     @Volatile private var manager: SessionManager? = null
     @Volatile private var listener: ServerSocket? = null
     @Volatile private var active: ActiveTorrent? = null
+    private val activeTorrents = linkedMapOf<String, ActiveTorrent>()
     @Volatile private var alive = false
-    @Volatile private var stopRequested = false
+    @Volatile private var prefetchCancelRequested = false
 
     private data class ActiveTorrent(
         val hash: String,
@@ -63,38 +66,133 @@ internal object TorrentPlayback {
 
     fun initialize(context: Context) { app = context.applicationContext }
 
-    /** Adds the magnet, waits for torrent metadata, chooses its video file and returns a local URL. */
+    /** Reuses any buffered pieces, then exposes this torrent to Media3 through the local range server. */
     fun prepare(
         infoHash: String,
         sources: List<String>,
         fileIndexHint: Int?,
         onPeerProgress: (PeerProgress) -> Unit = {},
-    ): String = synchronized(lock) {
-        stopRequested = false
-        val hash = normalizeInfoHash(infoHash) ?: error("This torrent result has an invalid infoHash.")
-        val ctx = app ?: error("Torrent engine is not initialized.")
+    ): String {
+        // Let a background wait return before acquiring the shared libtorrent-state lock.
+        prefetchCancelRequested = true
+        return synchronized(lock) {
         ensureServer()
-        val current = active
-        if (current != null && current.hash == hash && (fileIndexHint == null || current.fileIndex == fileIndexHint)) {
-            return@synchronized streamUrl(current)
+        val torrent = acquireTorrent(infoHash, sources, fileIndexHint, onPeerProgress)
+        active?.takeIf { it.hash != torrent.hash }?.let { runCatching { it.handle.pause() } }
+        active = torrent
+        torrent.handle.resume()
+        val firstPiece = (torrent.fileOffset / torrent.pieceLength).toInt()
+        awaitPieces(torrent, firstPiece, firstPiece, FIRST_PIECE_TIMEOUT_MS, onPeerProgress)
+        check(torrent.file.isFile) { "The first torrent piece arrived, but the selected media file was not created." }
+        streamUrl(torrent)
         }
-        removeActive()
-        val magnet = buildMagnet(hash, sources)
-        val session = checkNotNull(manager)
+    }
+
+    /**
+     * Keep a small sequential startup window for an item. The torrent handle is paused after
+     * buffering so idle background work does not keep consuming bandwidth; the verified pieces
+     * remain in the app cache and prepare() resumes the same handle when playback begins.
+     */
+    fun prefetchStartupBuffer(
+        infoHash: String,
+        sources: List<String>,
+        fileIndexHint: Int?,
+        startupBytes: Long = STARTUP_PREFETCH_BYTES,
+        onPeerProgress: (PeerProgress) -> Unit = {},
+    ): Boolean = synchronized(lock) {
+        ensureServer()
+        check(!prefetchCancelRequested) { "Background startup buffering was cancelled." }
+        val torrent = acquireTorrent(infoHash, sources, fileIndexHint, onPeerProgress, backgroundPrefetch = true)
+        val start = (torrent.fileOffset / torrent.pieceLength).toInt()
+        val bytes = startupBytes.coerceIn(1L, torrent.fileSize)
+        val endOffset = torrent.fileOffset + bytes - 1L
+        val end = (endOffset / torrent.pieceLength).toInt()
+        if (active?.hash == torrent.hash) return@synchronized (start..end).all(torrent.handle::havePiece)
+        torrent.handle.resume()
+        try {
+            awaitPieces(torrent, start, end, FIRST_PIECE_TIMEOUT_MS, onPeerProgress, backgroundPrefetch = true)
+            check(torrent.file.isFile) { "The startup buffer arrived, but the media file was not created." }
+            true
+        } finally {
+            if (active?.hash != torrent.hash) runCatching { torrent.handle.pause() }
+        }
+    }
+
+    /** Ask the active buffer wait to return, then pause retained handles without deleting pieces. */
+    fun beginPrefetchQueue() {
+        prefetchCancelRequested = active != null
+    }
+
+    fun isPrefetchCancelled(): Boolean = prefetchCancelRequested
+
+    fun cancelPrefetch() {
+        prefetchCancelRequested = true
+    }
+
+    fun pausePrefetched() = synchronized(lock) {
+        activeTorrents.values.filter { it.hash != active?.hash }.forEach { torrent ->
+            runCatching { torrent.handle.pause() }
+        }
+    }
+
+    /** Remove old partial buffers, preserving anything currently being played. */
+    fun retainPrefetchedHashes(hashes: Set<String>) = synchronized(lock) {
+        val session = manager ?: return@synchronized
+        val canonicalHashes = hashes.mapNotNull { raw ->
+            normalizeInfoHash(raw)?.let { normalized ->
+                runCatching { AddTorrentParams.parseMagnetUri(buildMagnet(normalized, emptyList())).infoHashes.best.toHex().lowercase(Locale.US) }.getOrNull()
+            }
+        }.toSet()
+        activeTorrents.entries.toList().filter { (hash, torrent) -> hash !in canonicalHashes && hash != active?.hash }.forEach { (hash, torrent) ->
+            runCatching { session.remove(torrent.handle, SessionHandle.DELETE_FILES) }
+            activeTorrents.remove(hash)
+        }
+    }
+
+    /** Release the current player selection while keeping buffered pieces for the next open. */
+    fun stop() = synchronized(lock) {
+        active?.let { runCatching { it.handle.pause() } }
+        active = null
+    }
+
+    private fun acquireTorrent(
+        infoHash: String,
+        sources: List<String>,
+        fileIndexHint: Int?,
+        onPeerProgress: (PeerProgress) -> Unit,
+        backgroundPrefetch: Boolean = false,
+    ): ActiveTorrent {
+        val rawHash = normalizeInfoHash(infoHash) ?: error("This torrent result has an invalid infoHash.")
+        val ctx = app ?: error("Torrent engine is not initialized.")
+        val magnet = buildMagnet(rawHash, sources)
         val parsed = AddTorrentParams.parseMagnetUri(magnet)
         val wantedHash = parsed.infoHashes.best
+        val hash = wantedHash.toHex().lowercase(Locale.US)
+        // Reuse only a compatible retained file selection for this torrent hash.
+        val session = checkNotNull(manager)
+        activeTorrents[hash]?.let { retained ->
+            if (fileIndexHint == null || retained.fileIndex == fileIndexHint) return retained
+            runCatching { session.remove(retained.handle, SessionHandle.DELETE_FILES) }
+            activeTorrents.remove(hash)
+        }
+        while (activeTorrents.size >= MAX_RETAINED_TORRENTS) {
+            val oldest = activeTorrents.entries.firstOrNull { it.key != active?.hash } ?: break
+            runCatching { session.remove(oldest.value.handle, SessionHandle.DELETE_FILES) }
+            activeTorrents.remove(oldest.key)
+        }
+        // Background prefetch must not pause a torrent the player is currently consuming.
+        if (!backgroundPrefetch) active?.takeIf { it.hash != hash }?.let { runCatching { it.handle.pause() } }
         session.download(magnet, File(ctx.cacheDir, "torrent-stream"), TorrentFlags.SEQUENTIAL_DOWNLOAD)
         try {
-            val handle = awaitMetadata(session, wantedHash, METADATA_TIMEOUT_MS, onPeerProgress) ?: run {
+            val handle = awaitMetadata(session, wantedHash, METADATA_TIMEOUT_MS, onPeerProgress, backgroundPrefetch) ?: run {
                 val peers = runCatching { session.find(wantedHash)?.takeIf { it.isValid }?.status()?.numPeers() ?: 0 }.getOrDefault(0)
-                error(if (peers > 0) "Connected to $peers peer(s), but no torrent metadata arrived within ${METADATA_TIMEOUT_MS / 1_000}s. Try another source." else "No torrent peers connected within ${METADATA_TIMEOUT_MS / 1_000}s. The swarm may be offline or this network may block P2P.")
+                error(if (peers > 0) "Connected to $peers peer(s), but no torrent metadata arrived within ${METADATA_TIMEOUT_MS / 1_000}s." else "No torrent peers connected within ${METADATA_TIMEOUT_MS / 1_000}s.")
             }
             val ti = handle.torrentFile() ?: error("Torrent metadata is unavailable.")
             val files = ti.files()
             if (files.numFiles() <= 0) error("This torrent contains no files.")
             val selected = fileIndexHint?.takeIf { it in 0 until files.numFiles() }
-                ?: (0 until files.numFiles()).filter { isVideo(files.fileName(it)) }
-                    .maxByOrNull { files.fileSize(it) }
+                ?: (0 until files.numFiles()).filter { isVideo(files.fileName(it)) }.maxByOrNull { files.fileSize(it) }
                 ?: (0 until files.numFiles()).maxByOrNull { files.fileSize(it) }
                 ?: error("No playable file was found in this torrent.")
             val priorities = Array(files.numFiles()) { Priority.IGNORE }
@@ -105,8 +203,8 @@ internal object TorrentPlayback {
             val size = files.fileSize(selected)
             if (size <= 0L) error("Selected torrent file is empty.")
             val path = File(files.filePath(selected, handle.savePath()))
-            val torrent = ActiveTorrent(
-                hash = wantedHash.toHex().lowercase(Locale.US),
+            return ActiveTorrent(
+                hash = hash,
                 handle = handle,
                 fileIndex = selected,
                 file = path,
@@ -114,46 +212,52 @@ internal object TorrentPlayback {
                 fileSize = size,
                 pieceLength = ti.pieceLength().toLong().coerceAtLeast(1L),
                 token = UUID.randomUUID().toString().replace("-", ""),
-            ).also { active = it }
-            val firstPiece = (torrent.fileOffset / torrent.pieceLength).toInt()
-            if (!handle.havePiece(firstPiece)) runCatching { handle.setPieceDeadline(firstPiece, 0) }
-            if (!awaitFirstPiece(handle, firstPiece, FIRST_PIECE_TIMEOUT_MS, onPeerProgress)) {
-                val peers = runCatching { handle.status().numPeers() }.getOrDefault(0)
-                error(if (peers > 0) "No first media piece arrived within ${FIRST_PIECE_TIMEOUT_MS / 1_000}s ($peers peer(s) connected). The swarm may not have this file; try another source." else "No peers supplied a first media piece within ${FIRST_PIECE_TIMEOUT_MS / 1_000}s. Try another source or network.")
-            }
-            val fileReadyDeadline = System.currentTimeMillis() + 5_000L
-            while (!path.isFile && !stopRequested && System.currentTimeMillis() < fileReadyDeadline) Thread.sleep(50)
-            check(path.isFile) { "The first torrent piece arrived, but the selected media file was not created." }
-            streamUrl(torrent)
+            ).also { activeTorrents[hash] = it }
         } catch (failure: Throwable) {
-            val key = wantedHash.toHex().lowercase(Locale.US)
-            if (active?.hash == key) removeActive()
-            else runCatching {
-                session.find(wantedHash)?.takeIf { it.isValid }?.let { session.remove(it, SessionHandle.DELETE_FILES) }
-            }
+            runCatching { session.find(wantedHash)?.takeIf { it.isValid }?.let { session.remove(it, SessionHandle.DELETE_FILES) } }
+            activeTorrents.remove(hash)
             throw failure
         }
     }
 
-    fun stop() {
-        // Signal first: prepare() waits for metadata while holding the state lock, so it must
-        // leave that wait promptly before cleanup can acquire the lock.
-        stopRequested = true
-        synchronized(lock) {
-            alive = false
-            runCatching { listener?.close() }
-            listener = null
-            val old = manager
-            manager = null
-            active = null
-            runCatching { old?.stop() }
-            runCatching { File(app?.cacheDir, "torrent-stream").deleteRecursively() }
+    private fun awaitPieces(
+        torrent: ActiveTorrent,
+        firstPiece: Int,
+        lastPiece: Int,
+        timeoutMs: Long,
+        onProgress: (PeerProgress) -> Unit,
+        backgroundPrefetch: Boolean = false,
+    ) {
+        val handle = torrent.handle
+        val wanted = (firstPiece..lastPiece).toList()
+        wanted.forEachIndexed { index, piece ->
+            if (!handle.havePiece(piece)) runCatching { handle.setPieceDeadline(piece, (index * 200).coerceAtMost(15_000)) }
+        }
+        val started = System.currentTimeMillis()
+        val deadline = started + timeoutMs
+        var lastReport = 0L
+        while ((!backgroundPrefetch || !prefetchCancelRequested) && alive && handle.isValid && System.currentTimeMillis() < deadline) {
+            val ready = wanted.count(handle::havePiece)
+            val now = System.currentTimeMillis()
+            val peers = runCatching { handle.status().numPeers() }.getOrDefault(0)
+            if (ready == wanted.size) {
+                onProgress(PeerProgress(peers, now - started, timeoutMs, "startup buffer"))
+                return
+            }
+            if (now - lastReport >= 1_000L) {
+                onProgress(PeerProgress(peers, now - started, timeoutMs, "startup buffer"))
+                lastReport = now
+            }
+            Thread.sleep(200)
+        }
+        check((!backgroundPrefetch || !prefetchCancelRequested) && handle.isValid && wanted.all(handle::havePiece)) {
+            "Only ${wanted.count(handle::havePiece)} of ${wanted.size} startup pieces arrived before timeout."
         }
     }
 
     private fun ensureServer() {
         if (manager == null) {
-            val settings = SettingsPack().connectionsLimit(128).activeDownloads(1)
+            val settings = SettingsPack().connectionsLimit(128).activeDownloads(6)
             settings.setEnableDht(true)
             // Also discover peers already on the user's LAN; DHT/trackers still cover internet peers.
             settings.setEnableLsd(true)
@@ -172,11 +276,12 @@ internal object TorrentPlayback {
         hash: Sha1Hash,
         timeoutMs: Long,
         onProgress: (PeerProgress) -> Unit,
+        backgroundPrefetch: Boolean = false,
     ): TorrentHandle? {
         val startedAt = System.currentTimeMillis()
         val deadline = startedAt + timeoutMs
         var lastReportAt = 0L
-        while (!stopRequested && alive && System.currentTimeMillis() < deadline) {
+        while ((!backgroundPrefetch || !prefetchCancelRequested) && alive && System.currentTimeMillis() < deadline) {
             val now = System.currentTimeMillis()
             val handle = runCatching { session.find(hash) }.getOrNull()
             if (handle != null && handle.isValid && handle.status().hasMetadata()) {
@@ -192,37 +297,6 @@ internal object TorrentPlayback {
             Thread.sleep(250)
         }
         return null
-    }
-
-    private fun awaitFirstPiece(
-        handle: TorrentHandle,
-        piece: Int,
-        timeoutMs: Long,
-        onProgress: (PeerProgress) -> Unit,
-    ): Boolean {
-        val startedAt = System.currentTimeMillis()
-        val deadline = startedAt + timeoutMs
-        var lastReportAt = 0L
-        while (!stopRequested && alive && handle.isValid && System.currentTimeMillis() < deadline) {
-            val now = System.currentTimeMillis()
-            if (handle.havePiece(piece)) {
-                onProgress(PeerProgress(runCatching { handle.status().numPeers() }.getOrDefault(0), now - startedAt, timeoutMs, "first media piece"))
-                return true
-            }
-            if (now - lastReportAt >= 1_000L) {
-                val peers = runCatching { handle.status().numPeers() }.getOrDefault(0)
-                onProgress(PeerProgress(peers, now - startedAt, timeoutMs, "first media piece"))
-                lastReportAt = now
-            }
-            Thread.sleep(200)
-        }
-        return !stopRequested && alive && handle.isValid && handle.havePiece(piece)
-    }
-
-    private fun removeActive() {
-        val old = active ?: return
-        runCatching { manager?.remove(old.handle, SessionHandle.DELETE_FILES) }
-        active = null
     }
 
     private fun streamUrl(torrent: ActiveTorrent): String {

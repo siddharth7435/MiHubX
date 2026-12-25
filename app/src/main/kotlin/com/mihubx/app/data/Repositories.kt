@@ -107,8 +107,8 @@ val providerPresets = listOf(
         "Official metadata and catalog source for movies/series. Does not provide streams; install for discovery, not playback.",
     ),
     ProviderPreset(
-        "Torrentio", "https://torrentio.strem.fun/manifest.json", "https://torrentio.strem.fun/configure",
-        "Stream search for IMDb/Kitsu IDs. Direct HTTP(S) results play (HTTPS is safer); valid infoHash results use MiHubX's on-device BitTorrent engine and P2P connections.",
+        "Torrentio", TORRENTIO_HINDI_SEEDERS_MANIFEST, null,
+        "Hindi-language, seeders-sorted torrent results. This exact configuration is the only Torrentio source used for P2P playback and background buffering.",
     ),
     ProviderPreset(
         "PlavioHD", "https://hd.plavio.site/manifest.json", "https://hd.plavio.site/configure",
@@ -123,8 +123,8 @@ val providerPresets = listOf(
         "Advertises torrent/debrid streams and metadata for IMDb, TMDB, TVDB and other IDs. Its manifest has no catalog entries; valid infoHash results can use MiHubX's on-device P2P engine.",
     ),
     ProviderPreset(
-        "TorrentsDB", "https://torrentsdb.com/manifest.json", null,
-        "Manifest describes torrent-indexer results and optional debrid integrations for IMDb/Kitsu IDs. Valid hash results play through MiHubX's P2P engine; availability and rights remain provider/source-dependent.",
+        "TorrentsDB", TORRENTSDB_HINDI_SEEDERS_MANIFEST, null,
+        "Hindi-language, seeders-sorted torrent results. This exact configuration is the only TorrentsDB source used for P2P playback and background buffering.",
     ),
     ProviderPreset(
         "Orion", "https://5a0d1888fa64-orion.baby-beamup.club/manifest.json", null,
@@ -163,6 +163,8 @@ val defaultAddonPresets = listOf(
     ProviderPreset("Hyper", "https://hyper.stravo.site/local/manifest.json", null, "Manifest describes movie/series streams for supported metadata IDs. Returned streams and availability are unverified."),
     ProviderPreset("CineMax Cloud", "https://cinemaxcloud.dpdns.org/manifest.json", null, "Manifest describes movie/series/TV catalogs, metadata and streams; configuration is required."),
     ProviderPreset("FrostStream", "https://froststream.cc/usr_b60f9a92016b6ca97471/manifest.json", null, "Configured FrostStream manifest supplied by the user; stream availability and authentication remain provider-dependent."),
+    ProviderPreset("Torrentio", TORRENTIO_HINDI_SEEDERS_MANIFEST, null, "Exact Hindi-language, seeders-sorted configuration requested for torrent playback and startup buffering."),
+    ProviderPreset("TorrentsDB", TORRENTSDB_HINDI_SEEDERS_MANIFEST, null, "Exact Hindi-language, seeders-sorted configuration requested for torrent playback and startup buffering."),
     ProviderPreset("TorrentClaw", "https://torrentclaw.com/api/stremio/manifest.json", null, "Manifest declares stream and metadata resources. Its debrid/provider claims and returned links are not verified."),
     ProviderPreset("IntroHater", "https://introhater.com/addon/manifest.json", null, "Intro-skip metadata utility; it does not provide video streams and may require configuration."),
     ProviderPreset("PosterHub", "https://posters.darshshah.xyz/manifest.json", null, "Poster/rating/catalog metadata utility; manifest says it uses MDBList and may require configuration."),
@@ -175,6 +177,9 @@ val defaultAddonPresets = listOf(
     ProviderPreset("Armation", "https://armation.vercel.app/manifest.json", null, "Manifest did not respond during the initial check. MiHubX will retry automatically later."),
     ProviderPreset("Local Subtitles Manager", "https://dennisrosa.github.io/stremio-local-subtitles-manager/manifest.json", null, "Subtitle-only utility; its description warns that reinstalling may be needed when the local IP changes."),
 )
+
+const val TORRENTIO_HINDI_SEEDERS_MANIFEST = "https://torrentio.strem.fun/sort=seeders|language=hindi/manifest.json"
+const val TORRENTSDB_HINDI_SEEDERS_MANIFEST = "https://torrentsdb.com/eyJzb3J0Ijoic2VlZGVycyIsImxhbmd1YWdlIjpbImhpbmRpIl19/manifest.json"
 
 class AddonRepository(
     private val dao: AddonDao,
@@ -251,6 +256,14 @@ class AddonRepository(
 
     suspend fun setEnabled(key: String, enabled: Boolean) = dao.setEnabled(key, enabled)
     suspend fun remove(key: String) = dao.remove(key)
+
+    /** Only the exact configured Hindi/seeders Torrentio and TorrentsDB manifests supply torrent results. */
+    fun isApprovedTorrentProvider(provider: AddonEntity): Boolean {
+        val url = secureStore.decryptOrNull(provider.manifestUrlCipher) ?: return false
+        val canonical = StremioRoutes.manifestUrl(url)?.toString() ?: return false
+        return canonical == StremioRoutes.manifestUrl(TORRENTIO_HINDI_SEEDERS_MANIFEST)?.toString() ||
+            canonical == StremioRoutes.manifestUrl(TORRENTSDB_HINDI_SEEDERS_MANIFEST)?.toString()
+    }
 
     suspend fun getStreams(provider: AddonEntity, type: String, id: String): List<AddonStream> = withContext(Dispatchers.IO) {
         val manifest = parseStoredManifest(provider)

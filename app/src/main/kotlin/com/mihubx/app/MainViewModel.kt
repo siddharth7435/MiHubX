@@ -155,7 +155,8 @@ data class AppUiState(
     val failedSourceKeys: Set<String> = emptySet(),
     val sourceFailureReasons: Map<String, String> = emptyMap(),
     val autoFailoverOnFatal: Boolean = true,
-    val showTorrentSources: Boolean = false,
+    val showTorrentSources: Boolean = true,
+    val backgroundTorrentPrefetch: Boolean = true,
     val playerProgressId: String = "",
     val playerResumePositionMs: Long? = null,
     val playerSubtitles: List<AddonSubtitle> = emptyList(),
@@ -200,6 +201,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val playBestPlanSeekability = ConcurrentHashMap<String, Boolean>()
     private var preservePlayBestSession = false
     private var pendingResumeEntry: ContinueWatchingEntry? = null
+    private var lastPrefetchTriggeredProgressId: String? = null
     private val failedPlaybackSources = mutableSetOf<String>()
     private val sourceSeekability = ConcurrentHashMap<String, Boolean>()
     private val measuredSourceTracks = ConcurrentHashMap<String, SourceTrackScan>()
@@ -211,7 +213,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             autoFailoverOnFatal = application.getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE)
                 .getBoolean("auto_failover_on_fatal", true),
             showTorrentSources = application.getSharedPreferences("mihubx_playback", Context.MODE_PRIVATE)
-                .getBoolean("show_torrent_sources", false),
+                .getBoolean("show_torrent_sources", true),
+            backgroundTorrentPrefetch = TorrentPrefetchService.isPrefetchEnabled(application),
         ),
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -250,6 +253,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.tmdbConfigured) loadHome()
         if (_state.value.tab == MainTab.Home) loadProviderCatalogs()
         ensureDefaultAddonsInstalled()
+        if (_state.value.continueWatching.isNotEmpty()) TorrentPrefetchService.start(application)
     }
 
     private fun ensureDefaultAddonsInstalled() {
@@ -290,6 +294,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else -> "$installed requested add-ons installed; unavailable for now: ${unavailable.joinToString()}. Automatic retry in 12 hours."
             }
             _state.update { it.copy(providerMessage = message) }
+            if (installed > 0 && _state.value.backgroundTorrentPrefetch && continueStore.all().isNotEmpty()) {
+                TorrentPrefetchService.start(getApplication())
+            }
         }
     }
 
@@ -306,6 +313,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(showTorrentSources = enabled) }
         _state.value.details?.let { detail ->
             loadStreams(detail.item, detail.details, detail.selectedSeason, detail.selectedEpisode, preserveFailures = true)
+        }
+    }
+
+    fun setBackgroundTorrentPrefetch(enabled: Boolean) {
+        TorrentPrefetchService.setPrefetchEnabled(getApplication(), enabled)
+        _state.update { it.copy(backgroundTorrentPrefetch = enabled) }
+        if (enabled) {
+            if (continueStore.all().isNotEmpty()) TorrentPrefetchService.start(getApplication())
+        } else {
+            TorrentPrefetchService.stop(getApplication())
         }
     }
 
@@ -789,7 +806,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val flixScan = flixResult.getOrNull()
             val nativeStreams = flixScan?.streams.orEmpty()
             val returned = outcomes.flatMap { (entity, resourceType, result) ->
-                result.getOrDefault(emptyList()).map { StreamChoice(entity.providerKey, entity.name, it, id!!, resourceType) }
+                result.getOrDefault(emptyList())
+                    .map { StreamChoice(entity.providerKey, entity.name, it, id!!, resourceType) }
+                    .filter { !it.torrentPlayable || graph.addonRepository.isApprovedTorrentProvider(entity) }
             } + nativeStreams.map { stream ->
                 val flowNumber = Regex("FVSTREAM\\s+(\\d+)", RegexOption.IGNORE_CASE).find(stream.name.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()
                 val nativeKey = flowNumber?.let { "flixvision-fvstream$it" } ?: "flixvision-fvstream"
@@ -1003,6 +1022,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 toast = "Removed ${entry.title.take(48)} from Continue Watching.",
             )
         }
+        if (_state.value.backgroundTorrentPrefetch && continueStore.all().isNotEmpty()) {
+            TorrentPrefetchService.start(getApplication())
+        }
     }
 
     fun recordLivePlaybackPosition(positionMs: Long) {
@@ -1020,6 +1042,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (durationMs <= 0L) return
         if (positionMs >= durationMs - 15_000L) {
             _state.update { it.copy(continueWatching = continueStore.remove(progressId)) }
+            if (_state.value.backgroundTorrentPrefetch && continueStore.all().isNotEmpty()) {
+                TorrentPrefetchService.start(getApplication())
+            }
             return
         }
         if (positionMs < 15_000L) return
@@ -1046,6 +1071,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastAudioSourceFingerprint = current.playerAudioStream?.resumeFingerprint(),
         )
         _state.update { it.copy(continueWatching = continueStore.put(entry)) }
+        if (_state.value.backgroundTorrentPrefetch && lastPrefetchTriggeredProgressId != progressId) {
+            lastPrefetchTriggeredProgressId = progressId
+            TorrentPrefetchService.start(getApplication())
+        }
     }
 
     private fun clearPlayBestSession() {
@@ -2281,6 +2310,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update { it.copy(addonConfigProviderKey = null, addonConfigValues = emptyMap(), addonConfigBusy = false, providerMessage = "${record.manifest.name} setup saved; testing the stream endpoint for the open title.") }
                     loadProviderCatalogs()
                     _state.value.details?.let { detail -> loadStreams(detail.item, detail.details, detail.selectedSeason, detail.selectedEpisode) }
+                    refreshBackgroundPrefetchIfNeeded()
                 }
                 .onFailure { error ->
                     _state.update { it.copy(addonConfigBusy = false, providerMessage = error.message?.take(180) ?: "Could not save add-on setup") }
@@ -2299,6 +2329,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val note = if (record.manifest.configurationRequired) "Configuration is required by this manifest; playback is unverified." else "Manifest accepted; returned streams still need testing."
                     _state.update { it.copy(providerBusy = false, providerMessage = "${record.manifest.name} installed · $note", providerUrlDraft = "", configureUrlDraft = "") }
                     loadProviderCatalogs()
+                    refreshBackgroundPrefetchIfNeeded()
                 }
                 .onFailure { error -> _state.update { it.copy(providerBusy = false, providerMessage = error.message?.take(180) ?: "Could not validate manifest") } }
         }
@@ -2312,6 +2343,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val note = if (record.manifest.configurationRequired) "Manifest requires configuration; playback is unverified." else "Manifest accepted; returned streams still need testing."
                     _state.update { it.copy(providerBusy = false, providerMessage = "${record.manifest.name} installed. $note") }
                     loadProviderCatalogs()
+                    refreshBackgroundPrefetchIfNeeded()
                 }
                 .onFailure { error -> _state.update { it.copy(providerBusy = false, providerMessage = "${preset.name}: ${error.message?.take(150) ?: "unavailable"}") } }
         }
@@ -2320,11 +2352,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleProvider(provider: UiProvider, enabled: Boolean) = viewModelScope.launch {
         graph.addonRepository.setEnabled(provider.key, enabled)
         _state.update { it.copy(providerMessage = "${provider.name} ${if (enabled) "enabled" else "disabled"}.") }
+        refreshBackgroundPrefetchIfNeeded()
     }
 
     fun removeProvider(provider: UiProvider) = viewModelScope.launch {
         graph.addonRepository.remove(provider.key)
         _state.update { it.copy(providerMessage = "${provider.name} removed.") }
+        refreshBackgroundPrefetchIfNeeded()
+    }
+
+    private fun refreshBackgroundPrefetchIfNeeded() {
+        if (_state.value.backgroundTorrentPrefetch && continueStore.all().isNotEmpty()) {
+            TorrentPrefetchService.start(getApplication())
+        }
     }
 
     fun refreshProvider(provider: UiProvider) = viewModelScope.launch {
