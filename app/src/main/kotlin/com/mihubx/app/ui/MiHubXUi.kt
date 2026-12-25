@@ -2,12 +2,8 @@
 
 package com.mihubx.app.ui
 
-import android.Manifest
-import android.app.Activity
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
@@ -925,9 +921,7 @@ private fun AddonsScreen(state: com.mihubx.app.AppUiState, vm: MainViewModel, mo
                 onClick = {
                     val enable = !state.backgroundTorrentPrefetch
                     vm.setBackgroundTorrentPrefetch(enable)
-                    if (enable && Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                        (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7301)
-                    }
+                    if (enable) (context as? com.mihubx.app.MainActivity)?.requestNotificationPermission()
                 },
             )
         }
