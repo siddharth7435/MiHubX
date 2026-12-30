@@ -139,6 +139,11 @@ fun FlixEmbedPlayer(
                         isFocusableInTouchMode = true
                         keepScreenOn = true
                         settings.javaScriptEnabled = true
+                        if (choice.isImdbSuEmbed) {
+                            settings.userAgentString = WebSettings.getDefaultUserAgent(viewContext)
+                                .replace("; wv", "")
+                                .replace(" Version/4.0", "")
+                        }
                         settings.domStorageEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.allowFileAccess = false
@@ -178,13 +183,15 @@ fun FlixEmbedPlayer(
                                 loading = true
                                 pageError = null
                                 failureReported = false
-                                val currentView = view ?: return
-                                val timeout = Runnable {
-                                    reportLoadFailure("The embedded player did not finish opening. Reload it or close this player.")
-                                    runCatching { currentView.stopLoading() }
+                                if (!choice.isImdbSuEmbed) {
+                                    val currentView = view ?: return
+                                    val timeout = Runnable {
+                                        reportLoadFailure("The embedded player did not finish opening. Reload it or close this player.")
+                                        runCatching { currentView.stopLoading() }
+                                    }
+                                    loadTimeoutRunnable = timeout
+                                    loadTimeoutHandler.postDelayed(timeout, 30_000L)
                                 }
-                                loadTimeoutRunnable = timeout
-                                loadTimeoutHandler.postDelayed(timeout, 30_000L)
                             }
 
                             override fun onPageFinished(view: WebView?, pageUrl: String?) {
