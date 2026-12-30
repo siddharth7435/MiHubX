@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.mihubx.app.data.ImdbSuEmbedProvider
 import com.mihubx.app.data.StreamChoice
+import kotlinx.coroutines.delay
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Runs FlixVision embed-only variants in their own HTTPS web player instead of misrouting them to Media3. */
@@ -69,6 +71,16 @@ fun FlixEmbedPlayer(
     val loadTimeoutHandler = remember(url) { Handler(Looper.getMainLooper()) }
     var loadTimeoutRunnable by remember(url) { mutableStateOf<Runnable?>(null) }
     BackHandler(onBack = onClose)
+
+    LaunchedEffect(url, loading) {
+        if (loading) {
+            delay(12_000L)
+            if (loading) {
+                loading = false
+                pageError = "The provider page is taking longer than expected. It may still finish in the background; use Reload if the player stays blank."
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner, webView) {
         val view = webView
@@ -178,6 +190,7 @@ fun FlixEmbedPlayer(
                             override fun onPageFinished(view: WebView?, pageUrl: String?) {
                                 loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
                                 loadTimeoutRunnable = null
+                                pageError = null
                                 loading = false
                                 view?.requestFocus()
                                 if (choice.isImdbSuEmbed) {
