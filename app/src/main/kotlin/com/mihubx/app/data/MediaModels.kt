@@ -88,8 +88,9 @@ data class StreamChoice(
         return (stream.sources + magnetTrackers).distinct()
     }
     val torrentPlayable: Boolean get() = torrentInfoHash != null
-    val isNativeEmbed: Boolean get() = providerKey.startsWith("flixvision-fvstream") &&
+    val isNativeEmbed: Boolean get() = (providerKey.startsWith("flixvision-fvstream") || providerKey == ImdbSuEmbedProvider.PROVIDER_KEY) &&
         runCatching { stream.behaviorHints?.get("mihubxNativeEmbed")?.asBoolean == true }.getOrDefault(false)
+    val isImdbSuEmbed: Boolean get() = providerKey == ImdbSuEmbedProvider.PROVIDER_KEY && isNativeEmbed
     val isPlayable: Boolean get() = playableUrl != null || torrentPlayable || isNativeEmbed
     /** Stable in-memory source identifier; never persist the raw URL. */
     val sourceKey: String get() = "$providerKey:${torrentInfoHash ?: playableUrl ?: stream.url.orEmpty()}"

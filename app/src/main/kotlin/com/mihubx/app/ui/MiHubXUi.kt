@@ -139,6 +139,7 @@ fun MiHubXUi(viewModel: MainViewModel) {
                 choice = state.playerStream!!,
                 onClose = viewModel::closePlayer,
                 onLoadFailed = { reason -> viewModel.onStreamFailed(state.playerStream!!, null, reason, 0L) },
+                onPlaybackPosition = viewModel::onEmbeddedPlaybackPosition,
                 modifier = Modifier.fillMaxSize(),
             )
             state.playerUrl != null -> PlayerOverlay(

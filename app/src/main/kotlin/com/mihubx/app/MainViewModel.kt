@@ -15,6 +15,7 @@ import com.mihubx.app.data.defaultAddonPresets
 import com.mihubx.app.data.DetailState
 import com.mihubx.app.data.GenreFilter
 import com.mihubx.app.data.HomeSection
+import com.mihubx.app.data.ImdbSuEmbedProvider
 import com.mihubx.app.data.LibraryEntity
 import com.mihubx.app.data.MediaRef
 import com.mihubx.app.data.ProviderPreset
@@ -195,6 +196,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var playBestAttemptsStarted = 0
     private var playBestScannedCount = 0
     private var playBestResumePositionMs: Long? = null
+    private var lastEmbeddedPositionUpdateElapsedMs: Long = 0L
     @Volatile private var playBestSessionActive = false
     private var playBestProgressiveScanActive = false
     private var pendingBestUpgrade: RankedPlayBestChoice? = null
@@ -811,6 +813,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val streamMediaId = id ?: item.key
             val flixScan = flixResult.getOrNull()
             val nativeStreams = flixScan?.streams.orEmpty()
+            val imdbSuChoice = ImdbSuEmbedProvider.movieChoice(
+                details?.imdb ?: item.imdbId ?: item.contentId?.takeIf { it.startsWith("tt", ignoreCase = true) },
+                item.mediaType,
+            )
             val returned = outcomes.flatMap { (entity, resourceType, result) ->
                 result.getOrDefault(emptyList())
                     .map { StreamChoice(entity.providerKey, entity.name, it, id!!, resourceType) }
@@ -829,7 +835,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     else -> "FVSTREAM 5 · FlixVision"
                 }
                 StreamChoice(nativeKey, nativeProvider, stream, streamMediaId, protocolType)
-            }
+            } + listOfNotNull(imdbSuChoice)
             // Keep provider-specific copies of the same URL: their auth headers and health may differ.
             val showTorrents = _state.value.showTorrentSources
             val unique = returned.asSequence().distinctBy { it.sourceKey }
@@ -892,7 +898,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Request failed (${flixResult.exceptionOrNull()?.javaClass?.simpleName ?: "unknown error"})",
                     false,
                 ),
-            ))
+            )) + listOfNotNull(imdbSuChoice?.let {
+                ProviderEndpointCheck("PlayIMDb embed", "Built-in movie embed route ready; web player checked when opened", true)
+            })
             if (requestId != streamRequestId) return@launch
             val activeDetail = _state.value.details
             if (activeDetail == null || activeDetail.item.key != item.key || activeDetail.selectedSeason != season || activeDetail.selectedEpisode != episode) return@launch
@@ -1098,6 +1106,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playBestAttemptsStarted = 0
         playBestScannedCount = 0
         playBestResumePositionMs = null
+        lastEmbeddedPositionUpdateElapsedMs = 0L
         playBestSessionActive = false
         playBestProgressiveScanActive = false
         pendingBestUpgrade = null
@@ -1161,6 +1170,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             fun sortCandidates(values: List<RankedPlayBestChoice>) = values.sortedWith(
                 compareBy<RankedPlayBestChoice> {
                     when {
+                        it.choice.isImdbSuEmbed -> -1
                         it.direct -> 0
                         it.choice.torrentPlayable -> 1
                         else -> 2
@@ -1645,6 +1655,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val active = activePlayBestChoice ?: return
         if (current.playbackStarting || current.playerUrl == null ||
             current.playerStream?.sourceIdentity() != active.choice.sourceIdentity()) return
+        if (active.choice.isImdbSuEmbed &&
+            (lastEmbeddedPositionUpdateElapsedMs == 0L || SystemClock.elapsedRealtime() - lastEmbeddedPositionUpdateElapsedMs > 5_000L)
+        ) return
         val position = current.playerResumePositionMs ?: playBestResumePositionMs
         pendingBestUpgrade = null
         activePlayBestChoice = candidate
@@ -1659,6 +1672,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } finally {
             preservePlayBestSession = false
         }
+    }
+
+    fun onEmbeddedPlaybackPosition(positionMs: Long) {
+        if (positionMs !in 0L..(24L * 60L * 60L * 1_000L) || _state.value.playerStream?.isImdbSuEmbed != true) return
+        lastEmbeddedPositionUpdateElapsedMs = SystemClock.elapsedRealtime()
+        playBestResumePositionMs = positionMs
+        _state.update { state ->
+            if (state.playerStream?.isImdbSuEmbed == true) state.copy(playerResumePositionMs = positionMs) else state
+        }
+        applyPendingPlayBestUpgrade()
     }
 
     fun onSourceVideoSize(choice: StreamChoice, width: Int, height: Int) {
@@ -2238,6 +2261,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             current.details?.item?.key != targetItemKey || current.playerProgressId != targetProgressId
         ) return
         val currentChoice = current.playerStream ?: return
+        if (currentChoice.isImdbSuEmbed &&
+            (lastEmbeddedPositionUpdateElapsedMs == 0L || SystemClock.elapsedRealtime() - lastEmbeddedPositionUpdateElapsedMs > 5_000L)
+        ) return
         val currentTorrent = activeTorrentUpgrade ?: playBestCandidates[currentChoice.sourceIdentity()]
         val shouldUpgrade = when {
             currentChoice.playableUrl != null && !currentChoice.isNativeEmbed -> true
@@ -2273,6 +2299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         audioChoice: StreamChoice? = null,
         audioUrl: String? = null,
     ) {
+        if (choice.isImdbSuEmbed) lastEmbeddedPositionUpdateElapsedMs = 0L
         val progressId = "${choice.type}:${choice.mediaId}"
         val detail = _state.value.details
         val episode = detail?.takeIf { it.item.mediaType == "tv" }?.let { selected ->
@@ -2299,7 +2326,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (playBestSessionActive) {
-            if (choice.playableUrl != null && !choice.isNativeEmbed) {
+            if ((choice.playableUrl != null && !choice.isNativeEmbed) || choice.isImdbSuEmbed) {
                 startTorrentUpgradeBuffering()
             } else if (choice.torrentPlayable) {
                 activeTorrentUpgrade = playBestCandidates[choice.sourceIdentity()]
@@ -2524,6 +2551,7 @@ private fun seekabilityOrder(seekable: Boolean?): Int = when (seekable) {
 }
 
 private fun providerPriority(name: String): Int = when (name.trim().lowercase()) {
+    "playimdb · imdb.su" -> -1
     "loostream" -> 0
     "plaviohd" -> 1
     "froststream" -> 2

@@ -26,6 +26,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.mihubx.app.data.ImdbSuEmbedProvider
 import com.mihubx.app.data.StreamChoice
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -46,6 +48,7 @@ fun FlixEmbedPlayer(
     choice: StreamChoice,
     onClose: () -> Unit,
     onLoadFailed: (String) -> Unit,
+    onPlaybackPosition: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -53,6 +56,8 @@ fun FlixEmbedPlayer(
     var pageError by remember(url) { mutableStateOf<String?>(null) }
     var loading by remember(url) { mutableStateOf(true) }
     var failureReported by remember(url) { mutableStateOf(false) }
+    val latestPositionCallback by rememberUpdatedState(onPlaybackPosition)
+    var positionPollRunnable by remember(url) { mutableStateOf<Runnable?>(null) }
     fun reportLoadFailure(message: String) {
         loading = false
         pageError = message
@@ -79,6 +84,8 @@ fun FlixEmbedPlayer(
             lifecycleOwner.lifecycle.removeObserver(observer)
             loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
             loadTimeoutRunnable = null
+            positionPollRunnable?.let(loadTimeoutHandler::removeCallbacks)
+            positionPollRunnable = null
             view?.let {
                 it.stopLoading()
                 it.loadUrl("about:blank")
@@ -98,7 +105,7 @@ fun FlixEmbedPlayer(
             Column(Modifier.weight(1f)) {
                 Text(title, color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "${choice.providerName} · embedded web player · quality and tracks not verified by Media3",
+                    "${choice.providerName} · embedded player · D-pad to navigate, OK to select",
                     color = Color(0xFFB8C7D5), maxLines = 2, style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -132,9 +139,29 @@ fun FlixEmbedPlayer(
                             setAcceptCookie(true)
                             setAcceptThirdPartyCookies(currentWebView, true)
                         }
-                        webChromeClient = WebChromeClient()
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: android.os.Message?,
+                            ): Boolean = false
+
+                            override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+                                request?.deny()
+                            }
+                        }
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: android.graphics.Bitmap?) {
+                                if (choice.isImdbSuEmbed && pageUrl != null &&
+                                    !ImdbSuEmbedProvider.allowsTopLevelNavigation(pageUrl, url)
+                                ) {
+                                    view?.stopLoading()
+                                    reportLoadFailure("Blocked a top-level redirect outside the PlayIMDb movie page.")
+                                    return
+                                }
+                                positionPollRunnable?.let(loadTimeoutHandler::removeCallbacks)
+                                positionPollRunnable = null
                                 loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
                                 loading = true
                                 pageError = null
@@ -152,11 +179,55 @@ fun FlixEmbedPlayer(
                                 loadTimeoutRunnable?.let(loadTimeoutHandler::removeCallbacks)
                                 loadTimeoutRunnable = null
                                 loading = false
+                                view?.requestFocus()
+                                if (choice.isImdbSuEmbed) {
+                                    val monitorScript = """(function(){
+                                        if(window.__mihubxPositionMonitor)return;
+                                        window.__mihubxPositionMonitor=true;
+                                        window.__mihubxPositionMs=null;
+                                        var playerFrame=document.getElementById('pf');
+                                        function positionMs(data){
+                                            if(!data||typeof data!=='object')return null;
+                                            var d=data.data&&typeof data.data==='object'?data.data:data;
+                                            var ms=d.positionMs??d.currentTimeMs??d.elapsedMs;
+                                            if(typeof ms==='number')return ms;
+                                            var seconds=d.currentTime??d.position??d.time;
+                                            return typeof seconds==='number'?seconds*1000:null;
+                                        }
+                                        window.addEventListener('message',function(event){
+                                            if(!playerFrame||event.source!==playerFrame.contentWindow)return;
+                                            var data=event.data;
+                                            if(!data||typeof data!=='object'||!/progress|position|time/i.test(String(data.type||'')))return;
+                                            var value=positionMs(data);
+                                            if(Number.isFinite(value)&&value>=0&&value<86400000)window.__mihubxPositionMs=Math.round(value);
+                                        });
+                                    })();""".trimIndent()
+                                    view?.evaluateJavascript(monitorScript, null)
+                                    view?.let { playerView ->
+                                        val poll = object : Runnable {
+                                            override fun run() {
+                                                if (webView !== playerView) return
+                                                playerView.evaluateJavascript("window.__mihubxPositionMs") { result ->
+                                                    result?.trim()?.takeIf { it != "null" && it != "undefined" }
+                                                        ?.toDoubleOrNull()?.toLong()?.let(latestPositionCallback)
+                                                }
+                                                loadTimeoutHandler.postDelayed(this, 1_000L)
+                                            }
+                                        }
+                                        positionPollRunnable = poll
+                                        loadTimeoutHandler.postDelayed(poll, 1_000L)
+                                    }
+                                }
                             }
 
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                val target = request?.url?.toString()?.toHttpUrlOrNull() ?: return true
-                                return !target.isHttps || target.username.isNotEmpty() || target.password.isNotEmpty()
+                                val requestUrl = request?.url?.toString() ?: return true
+                                val target = requestUrl.toHttpUrlOrNull() ?: return true
+                                if (!target.isHttps || target.username.isNotEmpty() || target.password.isNotEmpty()) return true
+                                if (choice.isImdbSuEmbed && request.isForMainFrame) {
+                                    return !ImdbSuEmbedProvider.allowsTopLevelNavigation(requestUrl, url)
+                                }
+                                return false
                             }
 
                             override fun onReceivedError(
@@ -202,7 +273,7 @@ fun FlixEmbedPlayer(
             }
         }
         Text(
-            "This is the provider's own embed player. MiHubX does not alter DRM or claim Media3 track metadata for this source.",
+            "Embedded provider controls run inside MiHubX. Popup windows, permission requests, and off-page top-level redirects are blocked.",
             Modifier.fillMaxWidth().background(Color(0xFF111820)).padding(8.dp),
             color = Color(0xFFB8C7D5), style = MaterialTheme.typography.bodySmall,
         )
