@@ -1,0 +1,20 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# Local Android configuration and secrets
+local.properties
+*.jks
+*.keystore
+
+# IDE
+.idea/
+*.iml
+
+# User-supplied analysis artifacts
+/google_drive/*.apk
+
+# OS
+.DS_Store
+Thumbs.db
