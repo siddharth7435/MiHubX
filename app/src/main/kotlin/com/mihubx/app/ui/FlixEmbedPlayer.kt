@@ -58,6 +58,9 @@ fun FlixEmbedPlayer(
     var pageError by remember(url) { mutableStateOf<String?>(null) }
     var loading by remember(url) { mutableStateOf(true) }
     var failureReported by remember(url) { mutableStateOf(false) }
+    var resolverFallback by remember(url) { mutableStateOf(false) }
+    var resolverFailure by remember(url) { mutableStateOf<String?>(null) }
+    var resolverAttempt by remember(url) { mutableStateOf(0) }
     val latestPositionCallback by rememberUpdatedState(onPlaybackPosition)
     var positionPollRunnable by remember(url) { mutableStateOf<Runnable?>(null) }
     fun reportLoadFailure(message: String) {
@@ -74,10 +77,37 @@ fun FlixEmbedPlayer(
 
     LaunchedEffect(url, loading) {
         if (loading) {
-            delay(12_000L)
+            delay(if (choice.isImdbSuEmbed) 45_000L else 12_000L)
             if (loading) {
                 loading = false
-                pageError = "The provider page is taking longer than expected. It may still finish in the background; use Reload if the player stays blank."
+                pageError = "The provider player is still loading. Check the network or use Reload."
+            }
+        }
+    }
+
+    LaunchedEffect(url, webView, choice.isImdbSuEmbed, resolverAttempt) {
+        val view = webView
+        if (choice.isImdbSuEmbed && view != null) {
+            val cookieHeader = android.webkit.CookieManager.getInstance().getCookie(url)
+            val resolvedFrame = runCatching {
+                ImdbSuEmbedProvider.resolveFrameUrl(url, view.settings.userAgentString, cookieHeader)
+            }
+            if (webView === view) {
+                view.post {
+                    if (resolvedFrame.isSuccess) {
+                        val frameUrl = android.text.TextUtils.htmlEncode(resolvedFrame.getOrThrow())
+                        val shell = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><meta name="referrer" content="no-referrer-when-downgrade"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}iframe{display:block;width:100%;height:100%;border:0;background:#000}</style></head><body><iframe src="$frameUrl" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen webkitallowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe></body></html>"""
+                        resolverFallback = false
+                        resolverFailure = null
+                        view.loadDataWithBaseURL(url, shell, "text/html", "UTF-8", url)
+                    } else {
+                        val reason = resolvedFrame.exceptionOrNull()?.message.orEmpty()
+                        resolverFailure = reason.takeIf { it.startsWith("IMDb.su resolver returned HTTP ") || it.startsWith("IMDb.su resolver response did not include") }
+                            ?: "Resolver request failed or returned invalid data"
+                        resolverFallback = true
+                        view.loadUrl(url)
+                    }
+                }
             }
         }
     }
@@ -125,8 +155,14 @@ fun FlixEmbedPlayer(
                 pageError = null
                 failureReported = false
                 loading = true
-                webView?.reload()
-            }, enabled = webView != null) { Text("Reload") }
+                if (choice.isImdbSuEmbed) {
+                    resolverFallback = false
+                    resolverFailure = null
+                    resolverAttempt += 1
+                } else {
+                    webView?.reload()
+                }
+            }, enabled = webView != null) { Text(if (choice.isImdbSuEmbed) "Resolve / Reload" else "Reload") }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
@@ -148,7 +184,11 @@ fun FlixEmbedPlayer(
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        settings.mixedContentMode = if (choice.isImdbSuEmbed) {
+                            WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        } else {
+                            WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        }
                         settings.javaScriptCanOpenWindowsAutomatically = false
                         settings.setSupportMultipleWindows(false)
                         val currentWebView = this
@@ -278,7 +318,7 @@ fun FlixEmbedPlayer(
                             it.equals("Referer", true) || it.equals("Origin", true) || it.equals("User-Agent", true) ||
                                 it.equals("Accept", true) || it.equals("Accept-Language", true)
                         }
-                        loadUrl(url, allowedHeaders)
+                        if (!choice.isImdbSuEmbed) loadUrl(url, allowedHeaders)
                         webView = this
                         requestFocus()
                     }
@@ -286,7 +326,18 @@ fun FlixEmbedPlayer(
                 update = {},
             )
             if (loading) {
-                Text("Loading provider player…", Modifier.align(Alignment.Center).background(Color(0xCC000000)).padding(12.dp), color = Color.White)
+                Text(
+                    if (choice.isImdbSuEmbed && webView?.url == null) "Resolving IMDb.su player…" else "Loading provider player…",
+                    Modifier.align(Alignment.Center).background(Color(0xCC000000)).padding(12.dp),
+                    color = Color.White,
+                )
+            }
+            if (resolverFallback) {
+                Text(
+                    "IMDb.su direct embed lookup failed; using its original page as fallback. ${resolverFailure.orEmpty()}",
+                    Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color(0xDD542D00)).padding(10.dp),
+                    color = Color.White,
+                )
             }
             pageError?.let { message ->
                 Text(message, Modifier.align(Alignment.BottomCenter).background(Color(0xDD111820)).fillMaxWidth().padding(12.dp), color = Color.White)
